@@ -1,2 +1,208 @@
-# dashphone
-Android app to use your secondary phone as an in-car dashcam
+# Dashphone
+
+Dashphone turns a second Android phone into a Bluetooth-controlled camera. Install the same APK on both phones, choose **Master** on the controller and **Client** on the camera phone, pair them once, and control recording while the client screen is off.
+
+Dashphone uses Bluetooth Classic RFCOMM only. It does not need internet access, Wi-Fi, a hotspot, or both phones on the same network.
+
+## Features
+
+- One APK with selectable Master and Client roles.
+- Secure Android Bluetooth bonding plus an attended six-digit in-app verification code.
+- Trusted-peer enforcement: the client rejects RFCOMM connections from every device except the saved master.
+- Start and stop the rear camera remotely.
+- Start and stop video recording remotely.
+- Take JPEG photos, including during recording when the client camera supports that use-case combination.
+- Choose from the recording qualities reported by the client: 4K, 1080p, 720p, or 480p.
+- Select 1× or exact 0.5× when the client exposes an appropriate rear-camera zoom range.
+- Enable or disable microphone audio from the master.
+- Client battery, free-storage, connection, camera, recording, and error status on the master.
+- Screen-off client operation through an Android foreground service.
+- Standby restoration after reboot, subject to Android and phone-manufacturer restrictions.
+- Photos saved to `Pictures/Dashphone` and videos to `Movies/Dashphone` through MediaStore, so they appear in the client Gallery.
+
+Live video preview and media transfer to the master are intentionally not included. Bluetooth provides enough bandwidth for commands and status, but not a dependable camera-quality live stream.
+
+## Safety and Android behavior
+
+Dashphone does not silently activate a camera after installation or reboot.
+
+- The client user must grant camera permission and tap **Arm client** while the app is visible.
+- Android displays an ongoing foreground-service notification while the client is waiting or armed.
+- Android displays its camera/microphone privacy indicators while those sensors are in use.
+- The notification contains local **Stop recording** and **Disarm** actions.
+- Disarming stops active recording, releases the camera, and prevents further remote camera commands.
+- After a reboot or if Android kills the service, Bluetooth standby may return automatically, but the camera remains unarmed until the user opens the client and taps **Arm client** again.
+
+This arming behavior is required by current Android background camera and microphone restrictions.
+
+## Requirements
+
+- Two Android phones with Bluetooth Classic support.
+- Android 10/API 29 or newer on both phones.
+- Bluetooth, camera, and notification permissions on the client.
+- Nearby-device permissions on both phones.
+- Microphone permission on the client only if recorded audio is wanted.
+- Java 17 and Android SDK 36 to build the project.
+
+The project targets Android 16/API 36 and uses Kotlin, Jetpack Compose, CameraX, coroutines, DataStore, MediaStore, and Kotlin serialization.
+
+## Build
+
+Open the repository in a recent Android Studio release, allow it to install SDK 36, and build the `app` configuration. From a terminal with `JAVA_HOME` and `ANDROID_SDK_ROOT` configured:
+
+```bash
+./gradlew testDebugUnitTest lintDebug assembleDebug
+```
+
+The debug APK is generated at:
+
+```text
+app/build/outputs/apk/debug/app-debug.apk
+```
+
+Install that same APK on both phones with Android Studio or ADB:
+
+```bash
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Create and protect a release signing configuration before distributing a release build. The repository does not contain release signing keys.
+
+### GitHub Actions artifact
+
+Every push to `main` or `master`, every pull request, and every manual workflow run executes the tests and lint checks, builds the app, and uploads a `dashphone-debug-<commit>` artifact. Download it from the workflow run's **Artifacts** section and install `dashphone-debug.apk` on both phones.
+
+Android refuses to install a literally unsigned APK. The workflow therefore produces the standard Gradle **debug** APK, which Android automatically signs with the runner's disposable debug certificate. It uses no repository signing key, no signing secret, and is intended only for sideloading and testing—not Play Store distribution or upgrades that must retain a permanent signing identity. The artifact also includes a SHA-256 checksum file.
+
+## Pair the phones
+
+Pairing is attended and requires both phones to be unlocked.
+
+1. Open Dashphone on the camera phone and choose **Client**.
+2. Tap **Make client discoverable** and approve Android's discoverability request.
+3. Open Dashphone on the controller phone, choose **Master**, and tap **Find client phones**.
+4. Select the client. Approve Android's Bluetooth bonding prompt on both phones.
+5. On the client, tap **Make client discoverable** again to refresh the bonded-phone list, then select the bonded master.
+6. Wait for the same six-digit verification code to appear on both phones.
+7. Compare the codes and tap **Codes match** on both phones.
+
+Dashphone then saves the other phone as its only trusted peer. Use **Unpair** in the app to clear that trust before pairing a different phone. Android's system Bluetooth bond can be removed separately in system settings if desired.
+
+## Use Dashphone
+
+On the Client:
+
+1. Grant Nearby devices, Camera, and Notifications. Grant Microphone if audio recording is needed.
+2. Tap **Arm client** while the app is visible.
+3. Confirm that the persistent Dashphone notification is present.
+4. The client screen can now be locked or turned off.
+
+On the Master:
+
+1. Wait for the connection badge to show **Connected** and the client state to show **Armed**.
+2. Select a lens, recording quality, and audio setting.
+3. Tap **Start camera**.
+4. Use **Start recording**, **Stop recording**, or **Take photo**.
+5. Tap **Stop camera** after recording is finished.
+
+Lens and quality controls are locked during recording. If 0.5× is not shown, the client did not report an exact 0.5 rear-camera range. If the Photo button is disabled during recording, that camera cannot bind CameraX video and still-image capture together at the selected configuration.
+
+## Architecture
+
+The app is divided into a few focused subsystems:
+
+```text
+Compose UI / DashphoneViewModel
+        │
+        ├── Master: ProtocolSession → secure RFCOMM client
+        │                               │
+        │                        Bluetooth Classic
+        │                               │
+        └── ClientForegroundService ← secure RFCOMM server
+                    │
+                    ├── ClientCommandProcessor / state machine
+                    └── CameraXController → MediaStore / Gallery
+```
+
+- `bluetooth/` contains discovery, secure RFCOMM client/server endpoints, framing, reconnect backoff, correlation, heartbeats, timeouts, and duplicate-command response caching.
+- `protocol/` contains the versioned JSON wire models and client state machine.
+- `service/` contains Bluetooth standby, command execution, foreground notifications, and reboot restoration.
+- `camera/` contains CameraX capability discovery, video recording, photo capture, lens/quality configuration, and MediaStore output.
+- `ui/` contains role onboarding, pairing, master controls, client arming, and status displays.
+- `data/` stores role, trusted peer, standby state, and capture preferences with DataStore.
+
+Each Bluetooth frame contains a four-byte big-endian length followed by a versioned JSON envelope. Commands have unique IDs, responses use correlation IDs, and duplicate commands receive a cached response rather than being executed twice. The maximum frame size is 64 KiB.
+
+## Client state model
+
+The client enforces these states:
+
+```text
+UNPAIRED → STANDBY → ARMED_IDLE → CAMERA_ACTIVE → RECORDING
+```
+
+Invalid transitions are rejected with a structured error. For example, lens and quality changes are rejected while recording, and recording cannot start before the camera is active.
+
+## Testing
+
+The repository includes unit tests for:
+
+- Protocol encoding, decoding, frame limits, malformed data, and version rejection.
+- Client state transitions and invalid-command rejection.
+- RFCOMM length-prefixed framing.
+- Reconnect backoff.
+- Request/response correlation, timeouts, and duplicate-command idempotence.
+
+Run them with:
+
+```bash
+./gradlew testDebugUnitTest
+```
+
+Android lint and a debug APK build can be run with:
+
+```bash
+./gradlew lintDebug assembleDebug
+```
+
+Camera, Bluetooth bonding, reboot, screen-off, and manufacturer battery-management behavior must ultimately be validated on two physical phones; emulators do not accurately reproduce this hardware workflow.
+
+## Troubleshooting
+
+### The client is connected but says “not armed”
+
+Open Dashphone on the client and tap **Arm client**. Android does not allow a background Bluetooth event to start new camera or microphone access.
+
+### The phones do not connect
+
+- Confirm Bluetooth is enabled on both phones.
+- Confirm both phones still show each other as bonded in Android settings.
+- Keep the phones within ordinary Bluetooth range.
+- Use **Reconnect** on the master.
+- If trust information no longer matches, unpair inside Dashphone and repeat the attended pairing flow.
+
+### The client service stops
+
+Open the client's Android app settings and allow unrestricted background battery use if the manufacturer offers that option. Foreground services improve reliability, but Android and manufacturer task managers can still terminate applications; “always running” cannot be guaranteed on every phone.
+
+### Audio is missing
+
+Grant Microphone permission on the client before arming, then enable **Record audio** on the master. Without that permission, Dashphone records silent video and rejects attempts to enable audio.
+
+### Recording will not start
+
+Check the free-storage value on the master. Dashphone rejects new recordings below its safety threshold and CameraX finalizes an active recording if storage becomes insufficient.
+
+## Known limitations
+
+- Bluetooth range and reliability depend on both phones and the surrounding environment.
+- There is no live preview and captured media remains on the client.
+- 0.5× requires hardware/CameraX support; digital zoom cannot create a wider field of view.
+- Some phones cannot capture a full-resolution photo while recording video.
+- CameraX and OEM camera implementations may expose different quality combinations.
+- Standby can resume after reboot, but camera arming cannot.
+- The initial release controls the rear camera only.
+
+## License
+
+Dashphone is available under the [MIT License](LICENSE).

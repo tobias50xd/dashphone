@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Dashphone</string>
+    <string name="service_channel_name">Dashphone client</string>
+    <string name="service_channel_description">Bluetooth readiness and camera activity</string>
+    <string name="service_ready">Ready for paired master</string>
+    <string name="service_armed">Client armed</string>
+    <string name="service_recording">Recording video</string>
+    <string name="action_disarm">Disarm</string>
+</resources>

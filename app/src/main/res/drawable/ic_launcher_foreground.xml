@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Neon road lines give the mark a dashboard / motion feel. -->
+    <path
+        android:fillColor="#35245F"
+        android:pathData="M18,83 L39,67 L44,72 L27,90 Z" />
+    <path
+        android:fillColor="#35245F"
+        android:pathData="M90,83 L69,67 L64,72 L81,90 Z" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M20,83 Q54,66 88,83"
+        android:strokeColor="#8B5CF6"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.5" />
+
+    <!-- Compact dash-camera body. -->
+    <path
+        android:fillColor="#19D8E6"
+        android:pathData="M29,31 L66,31 Q70,31 72,35 L75,40 L82,40 Q87,40 87,45 L87,68 Q87,74 81,74 L27,74 Q21,74 21,68 L21,42 Q21,36 27,36 L29,36 Z" />
+    <path
+        android:fillColor="#B8FAFF"
+        android:pathData="M32,27 L52,27 Q55,27 57,31 L29,31 Q29,27 32,27 Z" />
+
+    <!-- Lens rings. -->
+    <path
+        android:fillColor="#081526"
+        android:pathData="M54,39 A15,15 0,1 0,54 69 A15,15 0,1 0,54 39 Z" />
+    <path
+        android:fillColor="#8B5CF6"
+        android:pathData="M54,43 A11,11 0,1 0,54 65 A11,11 0,1 0,54 43 Z" />
+    <path
+        android:fillColor="#172B4D"
+        android:pathData="M54,47 A7,7 0,1 0,54 61 A7,7 0,1 0,54 47 Z" />
+    <path
+        android:fillColor="#E9FDFF"
+        android:pathData="M49,48 A3,3 0,1 0,49 54 A3,3 0,1 0,49 48 Z" />
+
+    <!-- Recording indicator. -->
+    <path
+        android:fillColor="#FF4D6D"
+        android:pathData="M78,45 A4,4 0,1 0,78 53 A4,4 0,1 0,78 45 Z" />
+
+    <!-- Road center mark. -->
+    <path
+        android:fillColor="#19D8E6"
+        android:pathData="M52,77 L56,77 L58,92 L50,92 Z" />
+</vector>
