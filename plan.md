@@ -27,6 +27,7 @@ The phones communicate exclusively through bonded Bluetooth Classic RFCOMM—no 
   - `SET_LENS`
   - `SET_QUALITY`
   - `SET_AUDIO`
+  - `SET_HDR`
   - `GET_STATUS`
 - Status reports include connection, armed/camera/recording state, elapsed recording time, selected settings, battery level, free storage, last media result, and actionable errors.
 
@@ -39,6 +40,11 @@ The phones communicate exclusively through bonded Bluetooth Classic RFCOMM—no 
 - Expose an explicit **Disarm** notification action that stops any recording, releases the camera, and prevents further remote capture.
 - Use CameraX for rear-camera capture:
   - Enumerate supported recording qualities per lens and report them to the master.
+  - Query HLG 10-bit qualities per lens and expose HDR only for combinations reported by the device.
+  - Enable CameraX video stabilization when the selected camera reports support, with an automatic non-stabilized fallback if binding fails.
+  - Record at a deterministic 30 fps target and use higher quality-oriented bitrates.
+  - Follow physical device orientation so a landscape-mounted client writes correctly oriented video and photo metadata even with rotation lock enabled.
+  - Split long recordings into sequential 10-minute MediaStore files while keeping one logical recording session active.
   - Default to the highest supported quality; allow selection only while not recording.
   - Offer 1× and the detected ultrawide factor when Android exposes either a logical zoom range or a separate ultrawide rear camera.
   - Lock lens and quality controls during recording.
@@ -57,6 +63,7 @@ The phones communicate exclusively through bonded Bluetooth Classic RFCOMM—no 
   - 1×/ultrawide selector with unsupported options disabled and explained.
   - Supported-quality selector, defaulting to highest.
   - Recording-audio toggle.
+  - Capability-aware 10-bit HLG HDR toggle and stabilization status.
   - Recording timer, client battery/free-space indicators, and command feedback.
 - Client screen:
   - Initial role selection and pairing workflow.

@@ -12,7 +12,7 @@ class ClientStateMachine(initial: ClientState = ClientState.UNPAIRED) {
             CommandType.START_RECORDING -> if (state == ClientState.CAMERA_ACTIVE) ClientState.RECORDING else null
             CommandType.STOP_RECORDING -> if (state == ClientState.RECORDING) ClientState.CAMERA_ACTIVE else null
             CommandType.TAKE_PHOTO -> if (state == ClientState.CAMERA_ACTIVE || state == ClientState.RECORDING) state else null
-            CommandType.SET_LENS, CommandType.SET_QUALITY, CommandType.SET_AUDIO -> {
+            CommandType.SET_LENS, CommandType.SET_QUALITY, CommandType.SET_AUDIO, CommandType.SET_HDR -> {
                 if (state == ClientState.ARMED_IDLE || state == ClientState.CAMERA_ACTIVE) state else null
             }
         }

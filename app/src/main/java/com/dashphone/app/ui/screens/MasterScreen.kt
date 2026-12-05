@@ -191,6 +191,38 @@ fun MasterScreen(
                         enabled = controlsEnabled && !recording,
                     )
                 }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("10-bit HDR (HLG)")
+                        Text(
+                            if (state.hdrAvailable) {
+                                "More highlight and color range; requires an HDR-aware editor."
+                            } else {
+                                "Unavailable for this lens and quality."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = state.hdrEnabled,
+                        onCheckedChange = { onAction(DashphoneAction.SetHdr(it)) },
+                        enabled = controlsEnabled && !recording && state.hdrAvailable,
+                    )
+                }
+                Text(
+                    if (state.stabilizationEnabled) {
+                        "Video stabilization is enabled automatically. Recordings are split into safe 10-minute files."
+                    } else {
+                        "This camera does not report video stabilization. Recordings are split into safe 10-minute files."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
             OutlinedButton(

@@ -58,6 +58,9 @@ data class MasterUiState(
     val selectedQuality: String = "1080p",
     val availableQualities: List<String> = emptyList(),
     val audioEnabled: Boolean = true,
+    val hdrEnabled: Boolean = false,
+    val hdrAvailable: Boolean = false,
+    val stabilizationEnabled: Boolean = false,
     val photoDuringRecordingSupported: Boolean = false,
     val commandInFlight: Boolean = false,
     val message: String? = null,
@@ -102,6 +105,7 @@ sealed interface DashphoneAction {
     data class SetLens(val lens: String) : DashphoneAction
     data class SetQuality(val quality: String) : DashphoneAction
     data class SetAudio(val enabled: Boolean) : DashphoneAction
+    data class SetHdr(val enabled: Boolean) : DashphoneAction
     data object ArmClient : DashphoneAction
     data object DisarmClient : DashphoneAction
     data object StopLocalRecording : DashphoneAction

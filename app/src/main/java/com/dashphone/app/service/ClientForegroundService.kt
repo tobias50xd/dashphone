@@ -149,6 +149,13 @@ class ClientForegroundService : LifecycleService() {
                     if (commandProcessor.currentStatus().state == ClientState.RECORDING &&
                         !cameraState.recording
                     ) {
+                        // A requested stop finalizes CameraX before the command processor advances
+                        // its state. Give that in-flight command its turn before treating this as an
+                        // unexpected camera stop; otherwise a duplicate STOP produces a false error.
+                        delay(200)
+                        if (commandProcessor.currentStatus().state != ClientState.RECORDING) {
+                            return@collect
+                        }
                         val execution = commandProcessor.execute(
                             CommandEnvelope(
                                 UUID.randomUUID().toString(),
@@ -248,6 +255,15 @@ class ClientForegroundService : LifecycleService() {
                     audioEnabled = currentSettings.audioEnabled && capabilities.audioSupported,
                 ),
             )
+            val selected = commandProcessor.currentStatus()
+            commandProcessor.execute(
+                CommandEnvelope(
+                    UUID.randomUUID().toString(),
+                    CommandType.SET_HDR,
+                    hdrEnabled = currentSettings.hdrEnabled &&
+                        selected.quality in capabilities.hdrQualitiesByLens[selected.lens].orEmpty(),
+                ),
+            )
         }
         val status = commandProcessor.currentStatus()
         ClientServiceBridge.updateStatus(status)
@@ -334,6 +350,7 @@ class ClientForegroundService : LifecycleService() {
                 CommandType.SET_AUDIO -> command.audioEnabled?.let { preferences.setAudioEnabled(it) }
                 CommandType.SET_LENS -> command.lens?.let { preferences.setLens(it) }
                 CommandType.SET_QUALITY -> command.quality?.let { preferences.setQuality(it) }
+                CommandType.SET_HDR -> command.hdrEnabled?.let { preferences.setHdrEnabled(it) }
                 else -> Unit
             }
         }

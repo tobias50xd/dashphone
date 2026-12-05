@@ -38,6 +38,7 @@ class ClientCommandProcessor(
         quality = CaptureQuality.FHD,
         lens = LensMode.NORMAL,
         audioEnabled = false,
+        hdrEnabled = false,
     )
     private var lastError: ProtocolError? = null
 
@@ -94,6 +95,7 @@ class ClientCommandProcessor(
             CommandType.SET_LENS -> updateLens(command.lens)
             CommandType.SET_QUALITY -> updateQuality(command.quality)
             CommandType.SET_AUDIO -> updateAudio(command.audioEnabled)
+            CommandType.SET_HDR -> updateHdr(command.hdrEnabled)
             CommandType.GET_CAPABILITIES, CommandType.GET_STATUS -> CaptureResult.Success
         }
 
@@ -128,7 +130,12 @@ class ClientCommandProcessor(
             lens = requested,
             quality = configuration.quality.takeIf { it in supportedQualities }
                 ?: supportedQualities.first(),
-        )
+        ).let { candidate ->
+            candidate.copy(
+                hdrEnabled = candidate.hdrEnabled &&
+                    candidate.quality in capabilities.hdrQualities(requested),
+            )
+        }
         if (stateMachine.state == ClientState.CAMERA_ACTIVE) {
             val result = camera.startCamera(next)
             if (result !is CaptureResult.Failure) configuration = next
@@ -147,7 +154,12 @@ class ClientCommandProcessor(
         if (requested !in camera.capabilities().qualities(configuration.lens)) {
             return CaptureResult.Failure("Recording quality is unavailable for the selected lens")
         }
-        val next = configuration.copy(quality = requested)
+        val capabilities = camera.capabilities()
+        val next = configuration.copy(
+            quality = requested,
+            hdrEnabled = configuration.hdrEnabled &&
+                requested in capabilities.hdrQualities(configuration.lens),
+        )
         if (stateMachine.state == ClientState.CAMERA_ACTIVE) {
             val result = camera.startCamera(next)
             if (result !is CaptureResult.Failure) configuration = next
@@ -164,6 +176,24 @@ class ClientCommandProcessor(
         configuration = configuration.copy(
             audioEnabled = enabled ?: return CaptureResult.Failure("Audio setting is required"),
         )
+        return CaptureResult.Success
+    }
+
+    private suspend fun updateHdr(enabled: Boolean?): CaptureResult {
+        val requested = enabled ?: return CaptureResult.Failure("HDR setting is required")
+        if (requested && configuration.quality !in camera.capabilities().hdrQualities(configuration.lens)) {
+            return CaptureResult.Failure("10-bit HDR is unavailable for the selected lens and quality")
+        }
+        val next = configuration.copy(hdrEnabled = requested)
+        if (stateMachine.state == ClientState.CAMERA_ACTIVE) {
+            val result = camera.startCamera(next)
+            if (result !is CaptureResult.Failure) configuration = next
+            if (result is CaptureResult.Failure && !camera.state.value.cameraActive) {
+                stateMachine.transition(CommandType.STOP_CAMERA)
+            }
+            return result
+        }
+        configuration = next
         return CaptureResult.Success
     }
 
@@ -184,6 +214,8 @@ class ClientCommandProcessor(
             lens = configuration.lens.toProtocolLens(),
             quality = configuration.quality.toProtocolQuality(),
             audioEnabled = configuration.audioEnabled,
+            hdrEnabled = configuration.hdrEnabled,
+            videoStabilizationEnabled = cameraState.videoStabilizationEnabled,
             recordingElapsedMs = elapsed,
             batteryPercent = deviceStatus.batteryPercent(),
             freeStorageBytes = deviceStatus.freeStorageBytes(),
@@ -218,6 +250,18 @@ class ClientCommandProcessor(
                 )
             }
         },
+        hdrQualitiesByLens = buildMap {
+            put(
+                LensOption.X1,
+                value.hdrQualities(LensMode.NORMAL).map(CaptureQuality::toProtocolQuality),
+            )
+            if (value.supportsUltraWide) {
+                put(
+                    LensOption.X05,
+                    value.hdrQualities(LensMode.ULTRAWIDE).map(CaptureQuality::toProtocolQuality),
+                )
+            }
+        },
         lensLabels = buildMap {
             put(LensOption.X1, value.lensLabels[LensMode.NORMAL] ?: "1×")
             if (value.supportsUltraWide) {
@@ -229,6 +273,12 @@ class ClientCommandProcessor(
         },
         audioSupported = true,
         photoWhileRecording = value.supportsPhotoWhileRecording,
+        stabilizationByLens = buildMap {
+            put(LensOption.X1, value.stabilizationByLens[LensMode.NORMAL] == true)
+            if (value.supportsUltraWide) {
+                put(LensOption.X05, value.stabilizationByLens[LensMode.ULTRAWIDE] == true)
+            }
+        },
     )
 }
 

@@ -18,16 +18,21 @@ data class CaptureConfiguration(
     val quality: CaptureQuality,
     val lens: LensMode,
     val audioEnabled: Boolean,
+    val hdrEnabled: Boolean = false,
 )
 
 data class CameraCapabilities(
     val qualitiesByLens: Map<LensMode, List<CaptureQuality>>,
+    val hdrQualitiesByLens: Map<LensMode, List<CaptureQuality>> = emptyMap(),
     val lensLabels: Map<LensMode, String>,
     val supportsPhotoWhileRecording: Boolean,
+    val stabilizationByLens: Map<LensMode, Boolean> = emptyMap(),
 ) {
     val supportsUltraWide: Boolean get() = LensMode.ULTRAWIDE in qualitiesByLens
 
     fun qualities(lens: LensMode): List<CaptureQuality> = qualitiesByLens[lens].orEmpty()
+
+    fun hdrQualities(lens: LensMode): List<CaptureQuality> = hdrQualitiesByLens[lens].orEmpty()
 }
 
 data class CameraRuntimeState(
@@ -36,6 +41,7 @@ data class CameraRuntimeState(
     val configuration: CaptureConfiguration? = null,
     val recordingStartedAtMillis: Long? = null,
     val photoWhileRecordingAvailable: Boolean = false,
+    val videoStabilizationEnabled: Boolean = false,
     val lastSavedUri: Uri? = null,
     val lastSavedName: String? = null,
     val error: String? = null,

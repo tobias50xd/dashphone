@@ -36,6 +36,16 @@ class ClientStateMachineTest {
     }
 
     @Test
+    fun hdrCanChangeWhileCameraIsActiveButNotWhileRecording() {
+        val machine = ClientStateMachine(ClientState.ARMED_IDLE)
+        assertAccepted(machine.transition(CommandType.SET_HDR), ClientState.ARMED_IDLE)
+        assertAccepted(machine.transition(CommandType.START_CAMERA), ClientState.CAMERA_ACTIVE)
+        assertAccepted(machine.transition(CommandType.SET_HDR), ClientState.CAMERA_ACTIVE)
+        assertAccepted(machine.transition(CommandType.START_RECORDING), ClientState.RECORDING)
+        assertTrue(machine.transition(CommandType.SET_HDR) is TransitionResult.Rejected)
+    }
+
+    @Test
     fun disarmAlwaysReturnsPairedClientToStandby() {
         val machine = ClientStateMachine(ClientState.RECORDING)
         machine.disarm()

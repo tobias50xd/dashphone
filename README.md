@@ -15,6 +15,10 @@ Dashphone uses Bluetooth Classic RFCOMM only. It does not need internet access, 
 - Show the live rear-camera feed on the client for the full recording, or for 10 seconds after a standalone photo.
 - Choose from the recording qualities reported by the client: 4K, 1080p, 720p, or 480p.
 - Select 1× or the detected ultrawide factor, such as 0.5× or 0.6×. Separate rear camera IDs are supported.
+- Target 30 fps with quality-oriented bitrates (48 Mbps at 4K SDR) and automatically enable video stabilization where the camera reports support.
+- Optionally record HLG 10-bit HDR only on lens/quality combinations advertised by the client camera.
+- Follow the phone's physical orientation, even when display rotation is locked, so a landscape mount produces correctly oriented media.
+- Split long recording sessions into sequential 10-minute files to limit the amount of footage at risk if Android, storage, or power fails.
 - Enable or disable microphone audio from the master.
 - Client battery, free-storage, connection, camera, recording, and error status on the master.
 - Screen-off client operation through an Android foreground service.
@@ -73,7 +77,7 @@ Create and protect a release signing configuration before distributing a release
 
 Every push to `main` or `master`, every pull request, and every manual workflow run executes the tests and release lint checks, builds a release APK, and uploads a `dashphone-<commit>` artifact. Download it from the workflow run's **Artifacts** section and install `dashphone.apk` on both phones.
 
-Pushing a version tag such as `v0.1.0` additionally creates a GitHub Release named **Dashphone 0.1.0** with `dashphone.apk` and its SHA-256 checksum attached.
+Pushing a version tag such as `v0.2.0` additionally creates a GitHub Release named **Dashphone 0.2.0** with `dashphone.apk` and its SHA-256 checksum attached.
 
 Android refuses to install a literally unsigned APK. The workflow therefore signs each release build with a disposable certificate generated inside that CI job. It uses no repository signing key or signing secret. Because every run receives a different certificate, uninstall a previous CI build before installing an APK from another run. A permanent protected signing key is required if future builds must install as in-place upgrades or be distributed through an app store.
 
@@ -103,7 +107,7 @@ On the Client:
 On the Master:
 
 1. Wait for the connection badge to show **Connected** and the client state to show **Armed**.
-2. Select a lens, recording quality, and audio setting.
+2. Select a lens, recording quality, HDR, and audio setting.
 3. Tap **Start camera**.
 4. Use **Start recording**, **Stop recording**, or **Take photo**.
 5. Tap **Stop camera** after recording is finished.
@@ -115,6 +119,29 @@ Starting a recording opens the live feed on the client and keeps its display awa
 Android treats a foreground service as background when deciding whether it may open an activity. Dashphone therefore asks the client user for Android's **Display over other apps** approval, labeled **Show capture preview** in the app. It uses that approval only to bring this visible full-screen capture preview forward over the lock screen; Dashphone does not create an invisible overlay.
 
 Dashphone opens the same system camera devices and camera HAL used by the phone's stock camera. Android does not provide an API for embedding or remotely controlling the stock camera application itself; launching that app would require a visible screen and would break background capture.
+
+### Road-trip quality recommendations
+
+- Prefer the **1× main camera at 4K** in daylight for the best Fairphone Gen 6 detail and stabilization. Its main sensor is larger and has OIS plus EIS; the ultrawide has a smaller sensor and EIS only.
+- Use the **0.6× ultrawide** for the wider scenic field of view when there is plenty of light. Select the highest quality that the client actually reports; fall back to 1080p if 4K is not exposed for that camera ID.
+- Leave **HDR off** for the easiest editing and sharing. Enable HLG 10-bit for bright sky/land contrast only when the editing and delivery workflow is HDR-aware; HDR provides more tonal range, not extra optical detail.
+- Mount the client in landscape, keep it powered, avoid direct sun on the phone, and leave airflow around it. Sustained 4K encoding is thermally demanding on every phone.
+- One press of **Start recording** remains one logical session, but the Gallery receives numbered files such as `part001`, `part002`, and so on. A very short gap can occur while CameraX finalizes one 10-minute segment and opens the next.
+
+Dashphone requests 48 Mbps for 4K SDR, 20 Mbps for 1080p, 10 Mbps for 720p, and 4 Mbps for 480p; HDR requests 20% more. These are quality targets, and Android may adjust them to values supported by the hardware encoder. Before every segment Dashphone reserves enough free space for a full segment plus a 250 MiB safety margin.
+
+### Stock processing and open-source camera research
+
+CameraX does not bypass the phone's normal camera hardware pipeline. Auto-exposure/focus/white-balance, demosaicing, color processing, noise reduction, sharpening, lens correction, stabilization, and hardware encoding are provided by the Fairphone camera HAL/ISP where exposed. Dashphone now requests maximum-quality JPEG capture, high-bitrate 30 fps video, stabilization, and optional HLG. The Fairphone stock camera may still apply private app-specific tuning or modes that Android does not expose to third-party apps, so identical output cannot be promised.
+
+An external app was deliberately not added:
+
+- Android's standard `ACTION_IMAGE_CAPTURE` / `ACTION_VIDEO_CAPTURE` intents open a visible, user-confirmed camera UI and provide no portable commands for selecting the ultrawide camera or silently starting/stopping a long recording.
+- [GrapheneOS Camera](https://github.com/GrapheneOS/Camera) is a good MIT-licensed CameraX app, but its intent capture is explicitly attended and would not add Fairphone-specific processing.
+- [Open Camera](https://opencamera.sourceforge.io/) is GPL-licensed and user-facing; its remote options do not provide the unattended intent contract Dashphone needs.
+- [MotionCam](https://github.com/Stanislav-Povolotsky/motioncam-newlife) can produce excellent RAW/computational results, but its GPL RAW workflow has much higher storage, processing, and thermal cost than a multi-hour dashcam.
+- [OpenMotionFX OpenCamera](https://github.com/OpenMotionFX/OpenCamera) is an interesting MIT RAW cinema project, but its remote controller is an embedded HTTP server rather than Bluetooth and is not a drop-in stable capture backend.
+- Android's open-source Media3 Transformer can color-process completed files, but doing so on the client would decode and re-encode hours of footage, increasing heat, time, storage use, and generation loss. Dashphone therefore preserves the best available source file for later grading in a desktop editor.
 
 ## Architecture
 

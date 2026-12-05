@@ -6,11 +6,15 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.provider.MediaStore
-import androidx.camera.camera2.interop.Camera2CameraInfo
-import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import android.util.Range
+import android.view.OrientationEventListener
+import android.view.Surface
+import androidx.camera.camera2.interop.cameraCharacteristics
+import androidx.camera.camera2.interop.cameraId
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.DynamicRange
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
@@ -31,17 +35,22 @@ import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 
-@androidx.annotation.OptIn(markerClass = [ExperimentalCamera2Interop::class])
 class CameraXController(
     private val context: Context,
     private val lifecycleOwner: LifecycleOwner,
@@ -55,22 +64,44 @@ class CameraXController(
     private var boundCamera: Camera? = null
     private var videoCapture: VideoCapture<Recorder>? = null
     private var imageCapture: ImageCapture? = null
+    private var boundPreview: Preview? = null
     private var activeRecording: Recording? = null
     private var recordingResult: CompletableDeferred<CaptureResult>? = null
+    private val captureScope = CoroutineScope(SupervisorJob() + mainDispatcher)
+    private var segmentJob: Job? = null
+    private var recordingSessionActive = false
+    private var segmentStopReason = SegmentStopReason.NONE
+    private var recordingBaseTimestamp: String? = null
+    private var segmentNumber = 0
+    private var targetRotation = Surface.ROTATION_0
+
+    private val orientationListener = object : OrientationEventListener(context) {
+        override fun onOrientationChanged(orientation: Int) {
+            if (orientation == ORIENTATION_UNKNOWN) return
+            val rotation = orientation.toSurfaceRotation()
+            if (rotation == targetRotation) return
+            targetRotation = rotation
+            videoCapture?.targetRotation = rotation
+            imageCapture?.targetRotation = rotation
+            boundPreview?.targetRotation = rotation
+        }
+    }
 
     override suspend fun capabilities(): CameraCapabilities = withContext(mainDispatcher) {
         val targets = cameraTargets()
 
         CameraCapabilities(
             qualitiesByLens = targets.mapValues { it.value.qualities },
+            hdrQualitiesByLens = targets.mapValues { it.value.hdrQualities },
             lensLabels = targets.mapValues { it.value.displayName },
             supportsPhotoWhileRecording = mutableState.value.photoWhileRecordingAvailable,
+            stabilizationByLens = targets.mapValues { it.value.stabilizationSupported },
         )
     }
 
     override suspend fun startCamera(configuration: CaptureConfiguration): CaptureResult =
         withContext(mainDispatcher) {
-            if (activeRecording != null) {
+            if (recordingSessionActive || mutableState.value.recording || activeRecording != null) {
                 return@withContext CaptureResult.Failure("Cannot reconfigure the camera while recording")
             }
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -84,6 +115,11 @@ class CameraXController(
                 )
             if (configuration.quality !in target.qualities) {
                 return@withContext CaptureResult.Failure("Selected recording quality is not supported")
+            }
+            if (configuration.hdrEnabled && configuration.quality !in target.hdrQualities) {
+                return@withContext CaptureResult.Failure(
+                    "10-bit HDR is unavailable for the selected lens and quality",
+                )
             }
 
             val previousConfiguration = mutableState.value.configuration
@@ -117,86 +153,66 @@ class CameraXController(
         }
 
     override suspend fun stopCamera(): CaptureResult = withContext(mainDispatcher) {
-        if (activeRecording != null) {
+        if (mutableState.value.recording || activeRecording != null) {
             stopRecording()
         }
         provider?.unbindAll()
         boundCamera = null
         videoCapture = null
         imageCapture = null
+        boundPreview = null
+        orientationListener.disable()
         ClientCameraPreviewBridge.updatePreview(null)
         mutableState.value = CameraRuntimeState()
         CaptureResult.Success
     }
 
     override suspend fun startRecording(): CaptureResult = withContext(mainDispatcher) {
-        if (activeRecording != null) {
+        if (recordingSessionActive || activeRecording != null) {
             return@withContext CaptureResult.Success
         }
-        val capture = videoCapture
-            ?: return@withContext CaptureResult.Failure("Start the camera before recording")
-        val configuration = mutableState.value.configuration
+        videoCapture ?: return@withContext CaptureResult.Failure("Start the camera before recording")
+        mutableState.value.configuration
             ?: return@withContext CaptureResult.Failure("Camera configuration is unavailable")
         if (!hasEnoughStorage()) {
             return@withContext CaptureResult.Failure("Not enough free storage to start recording")
         }
-
-        val displayName = "dashphone_${timestamp()}.mp4"
-        val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Dashphone")
-        }
-        val output = MediaStoreOutputOptions.Builder(
-            context.contentResolver,
-            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
-        ).setContentValues(values).build()
-
-        var pending = capture.output.prepareRecording(context, output)
-        if (configuration.audioEnabled &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        ) {
-            pending = pending.withAudioEnabled()
-        }
+        recordingSessionActive = true
+        segmentStopReason = SegmentStopReason.NONE
+        recordingBaseTimestamp = timestamp()
+        segmentNumber = 0
         mutableState.value = mutableState.value.copy(
             recording = true,
             recordingStartedAtMillis = System.currentTimeMillis(),
             error = null,
         )
-        val finalization = CompletableDeferred<CaptureResult>()
-        recordingResult = finalization
-        activeRecording = pending.start(mainExecutor) { event ->
-            if (event is VideoRecordEvent.Finalize) {
-                activeRecording = null
-                val error = if (event.hasError()) {
-                    "Recording stopped with error ${event.error}"
-                } else {
-                    null
-                }
-                mutableState.value = mutableState.value.copy(
-                    recording = false,
-                    recordingStartedAtMillis = null,
-                    lastSavedUri = event.outputResults.outputUri.takeUnless { it == android.net.Uri.EMPTY },
-                    lastSavedName = if (event.hasError()) null else displayName,
-                    error = error,
-                )
-                if (!finalization.isCompleted) {
-                    val uri = event.outputResults.outputUri.takeUnless { it == android.net.Uri.EMPTY }
-                    finalization.complete(
-                        when {
-                            event.hasError() -> CaptureResult.Failure(error ?: "Recording failed")
-                            uri != null -> CaptureResult.Saved(uri)
-                            else -> CaptureResult.Success
-                        },
-                    )
-                }
-            }
+        val started = startRecordingSegment()
+        if (started is CaptureResult.Failure) {
+            recordingSessionActive = false
+            mutableState.value = mutableState.value.copy(
+                recording = false,
+                recordingStartedAtMillis = null,
+                error = started.reason,
+            )
+            return@withContext started
         }
+        startSegmentRotation()
         CaptureResult.Success
     }
 
     override suspend fun stopRecording(): CaptureResult = withContext(mainDispatcher) {
-        val recording = activeRecording ?: return@withContext CaptureResult.Success
+        recordingSessionActive = false
+        segmentJob?.cancel()
+        segmentJob = null
+        segmentStopReason = SegmentStopReason.USER
+        val recording = activeRecording
+        if (recording == null) {
+            mutableState.value = mutableState.value.copy(
+                recording = false,
+                recordingStartedAtMillis = null,
+            )
+            return@withContext CaptureResult.Success
+        }
         val finalization = recordingResult
         recording.stop()
         withTimeoutOrNull(RECORDING_FINALIZE_TIMEOUT_MILLIS) {
@@ -242,6 +258,10 @@ class CameraXController(
     }
 
     override fun release() {
+        recordingSessionActive = false
+        segmentStopReason = SegmentStopReason.USER
+        segmentJob?.cancel()
+        captureScope.cancel()
         activeRecording?.stop()
         activeRecording = null
         recordingResult?.cancel()
@@ -251,6 +271,8 @@ class CameraXController(
         boundCamera = null
         videoCapture = null
         imageCapture = null
+        boundPreview = null
+        orientationListener.disable()
         ClientCameraPreviewBridge.updatePreview(null)
         mutableState.value = CameraRuntimeState()
     }
@@ -276,76 +298,220 @@ class CameraXController(
         }
     }
 
+    private fun startRecordingSegment(): CaptureResult {
+        val capture = videoCapture
+            ?: return CaptureResult.Failure("Camera video capture is unavailable")
+        val configuration = mutableState.value.configuration
+            ?: return CaptureResult.Failure("Camera configuration is unavailable")
+        if (!hasEnoughStorage()) {
+            return CaptureResult.Failure("Not enough free storage for the next recording segment")
+        }
+
+        segmentNumber += 1
+        val displayName = "dashphone_${recordingBaseTimestamp ?: timestamp()}_part${
+            segmentNumber.toString().padStart(3, '0')
+        }.mp4"
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Dashphone")
+        }
+        val output = MediaStoreOutputOptions.Builder(
+            context.contentResolver,
+            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+        ).setContentValues(values).build()
+
+        return try {
+            var pending = capture.output.prepareRecording(context, output)
+            if (configuration.audioEnabled &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO,
+                ) == PackageManager.PERMISSION_GRANTED
+            ) {
+                pending = pending.withAudioEnabled()
+            }
+            val finalization = CompletableDeferred<CaptureResult>()
+            recordingResult = finalization
+            segmentStopReason = SegmentStopReason.NONE
+            activeRecording = pending.start(mainExecutor) { event ->
+                if (event is VideoRecordEvent.Finalize) {
+                    val stopReason = segmentStopReason
+                    activeRecording = null
+                    recordingResult = null
+                    val uri = event.outputResults.outputUri.takeUnless { it == android.net.Uri.EMPTY }
+                    val error = if (event.hasError()) {
+                        "Recording stopped with error ${event.error}"
+                    } else {
+                        null
+                    }
+                    val continueSession = !event.hasError() &&
+                        stopReason == SegmentStopReason.ROLLOVER && recordingSessionActive
+                    if (!continueSession) recordingSessionActive = false
+                    mutableState.value = mutableState.value.copy(
+                        recording = continueSession,
+                        recordingStartedAtMillis = mutableState.value.recordingStartedAtMillis
+                            .takeIf { continueSession },
+                        lastSavedUri = uri,
+                        lastSavedName = displayName.takeUnless { event.hasError() },
+                        error = error,
+                    )
+                    if (!finalization.isCompleted) {
+                        finalization.complete(
+                            when {
+                                event.hasError() -> CaptureResult.Failure(error ?: "Recording failed")
+                                uri != null -> CaptureResult.Saved(uri)
+                                else -> CaptureResult.Success
+                            },
+                        )
+                    }
+                }
+            }
+            CaptureResult.Success
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            CaptureResult.Failure(
+                error.message?.takeIf(String::isNotBlank) ?: "Unable to start recording",
+            )
+        }
+    }
+
+    private fun startSegmentRotation() {
+        segmentJob?.cancel()
+        segmentJob = captureScope.launch {
+            while (recordingSessionActive) {
+                delay(RECORDING_SEGMENT_MILLIS)
+                if (!recordingSessionActive) break
+                val recording = activeRecording
+                    ?: return@launch stopSessionWithError("The active recording segment was lost")
+                val finalization = recordingResult
+                    ?: return@launch stopSessionWithError("The recording finalizer was lost")
+                segmentStopReason = SegmentStopReason.ROLLOVER
+                recording.stop()
+                val result = withTimeoutOrNull(RECORDING_FINALIZE_TIMEOUT_MILLIS) {
+                    finalization.await()
+                } ?: return@launch stopSessionWithError(
+                    "Timed out while finalizing a recording segment",
+                )
+                if (!recordingSessionActive) break
+                if (result is CaptureResult.Failure) {
+                    return@launch stopSessionWithError(result.reason)
+                }
+                when (val next = startRecordingSegment()) {
+                    is CaptureResult.Failure -> return@launch stopSessionWithError(next.reason)
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    private fun stopSessionWithError(message: String) {
+        recordingSessionActive = false
+        segmentStopReason = SegmentStopReason.USER
+        activeRecording?.stop()
+        mutableState.value = mutableState.value.copy(
+            recording = false,
+            recordingStartedAtMillis = null,
+            error = message,
+        )
+    }
+
     private suspend fun bindTarget(
         cameraProvider: ProcessCameraProvider,
         target: CameraTarget,
         configuration: CaptureConfiguration,
     ) {
         cameraProvider.unbindAll()
+        val requestedStabilization = target.stabilizationSupported
+        val bound = try {
+            bindUseCases(cameraProvider, target, configuration, requestedStabilization)
+        } catch (error: IllegalArgumentException) {
+            if (!requestedStabilization) throw error
+            cameraProvider.unbindAll()
+            bindUseCases(cameraProvider, target, configuration, enableStabilization = false)
+        }
+
+        withTimeout(ZOOM_APPLY_TIMEOUT_MILLIS) {
+            applyZoom(bound.camera, target.zoomRatio)
+        }
+        provider = cameraProvider
+        boundCamera = bound.camera
+        videoCapture = bound.videoCapture
+        imageCapture = bound.imageCapture
+        boundPreview = bound.preview
+        if (orientationListener.canDetectOrientation()) orientationListener.enable()
+        ClientCameraPreviewBridge.updatePreview(bound.preview)
+        mutableState.value = CameraRuntimeState(
+            cameraActive = true,
+            configuration = configuration,
+            photoWhileRecordingAvailable = bound.imageCapture != null,
+            videoStabilizationEnabled = bound.stabilizationEnabled,
+        )
+    }
+
+    private fun bindUseCases(
+        cameraProvider: ProcessCameraProvider,
+        target: CameraTarget,
+        configuration: CaptureConfiguration,
+        enableStabilization: Boolean,
+    ): BoundUseCases {
         val quality = QUALITY_ORDER.first { it.first == configuration.quality }.second
+        val dynamicRange = if (configuration.hdrEnabled) {
+            DynamicRange.HLG_10_BIT
+        } else {
+            DynamicRange.SDR
+        }
         val recorder = Recorder.Builder()
             .setQualitySelector(QualitySelector.from(quality))
+            .setTargetVideoEncodingBitRate(configuration.quality.targetBitrate(configuration.hdrEnabled))
             .build()
-        val newVideoCapture = VideoCapture.withOutput(recorder)
+        val newVideoCapture = VideoCapture.Builder(recorder)
+            .setDynamicRange(dynamicRange)
+            .setTargetFrameRate(TARGET_FRAME_RATE)
+            .setTargetRotation(targetRotation)
+            .setVideoStabilizationEnabled(enableStabilization)
+            .build()
         val newImageCapture = ImageCapture.Builder()
-            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .setTargetRotation(targetRotation)
             .build()
-        val newPreview = Preview.Builder().build()
+        val newPreview = Preview.Builder()
+            .setDynamicRange(dynamicRange)
+            .setTargetRotation(targetRotation)
+            .build()
 
-        var boundPreview: Preview? = newPreview
-        val (camera, supportsConcurrentPhoto) = try {
+        val camera = try {
             cameraProvider.bindToLifecycle(
                 lifecycleOwner,
                 target.selector,
                 newPreview,
                 newVideoCapture,
                 newImageCapture,
-            ) to true
+            )
         } catch (_: IllegalArgumentException) {
             cameraProvider.unbindAll()
-            try {
-                // Preserve photo+video on limited auxiliary cameras when a third stream fails.
-                boundPreview = null
-                cameraProvider.bindToLifecycle(
+            // The visible client preview is a disclosure and framing requirement. If the camera
+            // cannot add ImageCapture, keep Preview + VideoCapture and report photos unavailable.
+            return BoundUseCases(
+                camera = cameraProvider.bindToLifecycle(
                     lifecycleOwner,
                     target.selector,
+                    newPreview,
                     newVideoCapture,
-                    newImageCapture,
-                ) to true
-            } catch (_: IllegalArgumentException) {
-                cameraProvider.unbindAll()
-                try {
-                    boundPreview = newPreview
-                    cameraProvider.bindToLifecycle(
-                        lifecycleOwner,
-                        target.selector,
-                        newPreview,
-                        newVideoCapture,
-                    ) to false
-                } catch (_: IllegalArgumentException) {
-                    cameraProvider.unbindAll()
-                    boundPreview = null
-                    cameraProvider.bindToLifecycle(
-                        lifecycleOwner,
-                        target.selector,
-                        newVideoCapture,
-                    ) to false
-                }
-            }
+                ),
+                videoCapture = newVideoCapture,
+                imageCapture = null,
+                preview = newPreview,
+                stabilizationEnabled = enableStabilization,
+            )
         }
-
-        withTimeout(ZOOM_APPLY_TIMEOUT_MILLIS) {
-            applyZoom(camera, target.zoomRatio)
-        }
-        provider = cameraProvider
-        boundCamera = camera
-        videoCapture = newVideoCapture
-        imageCapture = if (supportsConcurrentPhoto) newImageCapture else null
-        ClientCameraPreviewBridge.updatePreview(boundPreview)
-        mutableState.value = CameraRuntimeState(
-            cameraActive = true,
-            configuration = configuration,
-            photoWhileRecordingAvailable = supportsConcurrentPhoto,
+        return BoundUseCases(
+            camera = camera,
+            videoCapture = newVideoCapture,
+            imageCapture = newImageCapture,
+            preview = newPreview,
+            stabilizationEnabled = enableStabilization,
         )
     }
 
@@ -378,6 +544,8 @@ class CameraXController(
         boundCamera = null
         videoCapture = null
         imageCapture = null
+        boundPreview = null
+        orientationListener.disable()
         ClientCameraPreviewBridge.updatePreview(null)
         mutableState.value = CameraRuntimeState(error = error)
     }
@@ -397,7 +565,9 @@ class CameraXController(
             zoomRatio = 1f,
             relativeFactor = 1f,
             displayName = "1×",
-            qualities = supportedQualities(mainInfo),
+            qualities = supportedQualities(mainInfo, DynamicRange.SDR),
+            hdrQualities = supportedQualities(mainInfo, DynamicRange.HLG_10_BIT),
+            stabilizationSupported = stabilizationSupported(mainInfo),
         )
 
         // Some phones expose their ultrawide inside the main logical camera's zoom range.
@@ -410,6 +580,8 @@ class CameraXController(
                     relativeFactor = minZoom,
                     displayName = zoomLabel(minZoom),
                     qualities = mainTarget.qualities,
+                    hdrQualities = mainTarget.hdrQualities,
+                    stabilizationSupported = mainTarget.stabilizationSupported,
                 )
             }
 
@@ -420,7 +592,7 @@ class CameraXController(
             .asSequence()
             .filter { cameraId(it) != mainId }
             .mapNotNull { info ->
-                val qualities = supportedQualities(info)
+                val qualities = supportedQualities(info, DynamicRange.SDR)
                 if (qualities.isEmpty()) return@mapNotNull null
                 val candidateOptics = optics(info)
                 val zoom = if (mainOptics != null && candidateOptics != null) {
@@ -450,6 +622,8 @@ class CameraXController(
                     relativeFactor = relativeFactor,
                     displayName = zoom?.let(::zoomLabel) ?: "Ultrawide",
                     qualities = qualities,
+                    hdrQualities = supportedQualities(info, DynamicRange.HLG_10_BIT),
+                    stabilizationSupported = stabilizationSupported(info),
                 )
             }
             .minByOrNull { it.first }
@@ -472,14 +646,23 @@ class CameraXController(
             .build()
     }
 
-    private fun cameraId(info: CameraInfo): String = Camera2CameraInfo.from(info).cameraId
+    private fun cameraId(info: CameraInfo): String = info.cameraId
 
-    private fun supportedQualities(info: CameraInfo): List<CaptureQuality> {
-        val supported = QualitySelector.getSupportedQualities(info)
+    private fun supportedQualities(
+        info: CameraInfo,
+        dynamicRange: DynamicRange,
+    ): List<CaptureQuality> {
+        val supported = runCatching {
+            Recorder.getVideoCapabilities(info).getSupportedQualities(dynamicRange)
+        }.getOrDefault(emptyList())
         return QUALITY_ORDER.filter { (_, cameraXQuality) ->
             cameraXQuality in supported
         }.map { it.first }
     }
+
+    private fun stabilizationSupported(info: CameraInfo): Boolean = runCatching {
+        Recorder.getVideoCapabilities(info).isStabilizationSupported
+    }.getOrDefault(false)
 
     private fun optics(info: CameraInfo): CameraOptics? {
         val sensor = cameraCharacteristic(
@@ -502,10 +685,16 @@ class CameraXController(
         info: CameraInfo,
         key: CameraCharacteristics.Key<T>,
     ): T? = runCatching {
-        Camera2CameraInfo.from(info).getCameraCharacteristic(key)
+        info.cameraCharacteristics.get(key)
     }.getOrNull()
 
-    private fun hasEnoughStorage(): Boolean = context.filesDir.usableSpace >= MIN_FREE_BYTES
+    private fun hasEnoughStorage(): Boolean {
+        val configuration = mutableState.value.configuration
+        val segmentBytes = configuration?.let {
+            it.quality.targetBitrate(it.hdrEnabled).toLong() * RECORDING_SEGMENT_MILLIS / 8_000L
+        } ?: 0L
+        return context.filesDir.usableSpace >= segmentBytes + MIN_FREE_BYTES
+    }
 
     private fun failure(throwable: Throwable, fallback: String): CaptureResult.Failure {
         val message = throwable.message?.takeIf { it.isNotBlank() } ?: fallback
@@ -515,12 +704,31 @@ class CameraXController(
 
     private fun timestamp(): String = FILE_TIMESTAMP.format(Date())
 
+    private fun Int.toSurfaceRotation(): Int = when (this) {
+        in 45 until 135 -> Surface.ROTATION_270
+        in 135 until 225 -> Surface.ROTATION_180
+        in 225 until 315 -> Surface.ROTATION_90
+        else -> Surface.ROTATION_0
+    }
+
+    private fun CaptureQuality.targetBitrate(hdr: Boolean): Int {
+        val sdrBitrate = when (this) {
+            CaptureQuality.UHD -> 48_000_000
+            CaptureQuality.FHD -> 20_000_000
+            CaptureQuality.HD -> 10_000_000
+            CaptureQuality.SD -> 4_000_000
+        }
+        return if (hdr) (sdrBitrate * 1.2).toInt() else sdrBitrate
+    }
+
     private companion object {
         const val ULTRAWIDE_THRESHOLD = 0.9f
         const val ZOOM_APPLY_TIMEOUT_MILLIS = 5_000L
         const val MIN_FREE_BYTES = 250L * 1024L * 1024L
         const val RECORDING_FINALIZE_TIMEOUT_MILLIS = 15_000L
+        const val RECORDING_SEGMENT_MILLIS = 10L * 60L * 1_000L
         val FILE_TIMESTAMP = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US)
+        val TARGET_FRAME_RATE = Range(30, 30)
         val QUALITY_ORDER = listOf(
             CaptureQuality.UHD to Quality.UHD,
             CaptureQuality.FHD to Quality.FHD,
@@ -535,7 +743,19 @@ class CameraXController(
         val relativeFactor: Float,
         val displayName: String,
         val qualities: List<CaptureQuality>,
+        val hdrQualities: List<CaptureQuality>,
+        val stabilizationSupported: Boolean,
     )
+
+    private data class BoundUseCases(
+        val camera: Camera,
+        val videoCapture: VideoCapture<Recorder>,
+        val imageCapture: ImageCapture?,
+        val preview: Preview?,
+        val stabilizationEnabled: Boolean,
+    )
+
+    private enum class SegmentStopReason { NONE, USER, ROLLOVER }
 
     private data class CameraOptics(
         val sensorWidth: Float,
