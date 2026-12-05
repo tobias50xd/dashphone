@@ -214,14 +214,45 @@ fun MasterScreen(
                         enabled = controlsEnabled && !recording && state.hdrAvailable,
                     )
                 }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Electronic stabilization")
+                        Text(
+                            when {
+                                !state.stabilizationControlSupported ->
+                                    "Update Dashphone on the client to control this setting."
+                                !state.stabilizationAvailable ->
+                                    "Unavailable for the selected lens."
+                                !state.stabilizationEnabled ->
+                                    "Off by default to preserve the widest field of view."
+                                cameraActive && !state.stabilizationActive ->
+                                    "Requested, but the client could not activate it for this camera mode."
+                                state.selectedQuality == "4K" ->
+                                    "Crops the view. Android only guarantees stabilization through 1080p at 30 fps."
+                                state.stabilizationActive ->
+                                    "Active. Expect a narrower field of view and smoother motion."
+                                else ->
+                                    "Will activate when the camera starts and crop the field of view."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = state.stabilizationEnabled,
+                        onCheckedChange = { onAction(DashphoneAction.SetStabilization(it)) },
+                        enabled = controlsEnabled &&
+                            !recording &&
+                            state.stabilizationAvailable &&
+                            state.stabilizationControlSupported,
+                    )
+                }
                 Text(
-                    if (state.stabilizationEnabled && state.selectedQuality == "4K") {
-                        "Video stabilization is requested at 4K, but Android only guarantees it through 1080p at 30 fps. Select 1080p for dependable stabilization. Recordings are split into one-hour files."
-                    } else if (state.stabilizationEnabled) {
-                        "Video stabilization is enabled automatically. Recordings are split into one-hour files."
-                    } else {
-                        "This camera does not report video stabilization. Recordings are split into one-hour files."
-                    },
+                    "Recordings are split into one-hour files.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

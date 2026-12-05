@@ -39,6 +39,7 @@ class ClientCommandProcessor(
         lens = LensMode.NORMAL,
         audioEnabled = false,
         hdrEnabled = false,
+        stabilizationEnabled = false,
     )
     private var lastError: ProtocolError? = null
 
@@ -96,6 +97,7 @@ class ClientCommandProcessor(
             CommandType.SET_QUALITY -> updateQuality(command.quality)
             CommandType.SET_AUDIO -> updateAudio(command.audioEnabled)
             CommandType.SET_HDR -> updateHdr(command.hdrEnabled)
+            CommandType.SET_STABILIZATION -> updateStabilization(command.stabilizationEnabled)
             CommandType.GET_CAPABILITIES, CommandType.GET_STATUS -> CaptureResult.Success
         }
 
@@ -197,6 +199,21 @@ class ClientCommandProcessor(
         return CaptureResult.Success
     }
 
+    private suspend fun updateStabilization(enabled: Boolean?): CaptureResult {
+        val requested = enabled ?: return CaptureResult.Failure("Stabilization setting is required")
+        val next = configuration.copy(stabilizationEnabled = requested)
+        if (stateMachine.state == ClientState.CAMERA_ACTIVE) {
+            val result = camera.startCamera(next)
+            if (result !is CaptureResult.Failure) configuration = next
+            if (result is CaptureResult.Failure && !camera.state.value.cameraActive) {
+                stateMachine.transition(CommandType.STOP_CAMERA)
+            }
+            return result
+        }
+        configuration = next
+        return CaptureResult.Success
+    }
+
     private fun execution(
         acknowledgement: Acknowledgement,
         capabilities: ClientCapabilities? = null,
@@ -215,6 +232,7 @@ class ClientCommandProcessor(
             quality = configuration.quality.toProtocolQuality(),
             audioEnabled = configuration.audioEnabled,
             hdrEnabled = configuration.hdrEnabled,
+            stabilizationRequested = configuration.stabilizationEnabled,
             videoStabilizationEnabled = cameraState.videoStabilizationEnabled,
             previewStabilizationEnabled = cameraState.previewStabilizationEnabled,
             lowLightBoostEnabled = cameraState.lowLightBoostEnabled,
@@ -281,6 +299,7 @@ class ClientCommandProcessor(
                 put(LensOption.X05, value.stabilizationByLens[LensMode.ULTRAWIDE] == true)
             }
         },
+        stabilizationControlSupported = true,
     )
 }
 

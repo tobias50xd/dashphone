@@ -61,6 +61,9 @@ data class MasterUiState(
     val hdrEnabled: Boolean = false,
     val hdrAvailable: Boolean = false,
     val stabilizationEnabled: Boolean = false,
+    val stabilizationAvailable: Boolean = false,
+    val stabilizationActive: Boolean = false,
+    val stabilizationControlSupported: Boolean = false,
     val lowLightBoostEnabled: Boolean = false,
     val photoDuringRecordingSupported: Boolean = false,
     val commandInFlight: Boolean = false,
@@ -107,6 +110,7 @@ sealed interface DashphoneAction {
     data class SetQuality(val quality: String) : DashphoneAction
     data class SetAudio(val enabled: Boolean) : DashphoneAction
     data class SetHdr(val enabled: Boolean) : DashphoneAction
+    data class SetStabilization(val enabled: Boolean) : DashphoneAction
     data object ArmClient : DashphoneAction
     data object DisarmClient : DashphoneAction
     data object StopLocalRecording : DashphoneAction

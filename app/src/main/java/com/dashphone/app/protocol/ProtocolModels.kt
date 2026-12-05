@@ -45,6 +45,7 @@ enum class CommandType {
     SET_QUALITY,
     SET_AUDIO,
     SET_HDR,
+    SET_STABILIZATION,
     GET_STATUS,
 }
 
@@ -80,6 +81,7 @@ data class CommandEnvelope(
     val quality: RecordingQuality? = null,
     val audioEnabled: Boolean? = null,
     val hdrEnabled: Boolean? = null,
+    val stabilizationEnabled: Boolean? = null,
 )
 
 @Serializable
@@ -118,6 +120,7 @@ data class ClientCapabilities(
     val hdrQualitiesByLens: Map<LensOption, List<RecordingQuality>> = emptyMap(),
     val lensLabels: Map<LensOption, String> = emptyMap(),
     val stabilizationByLens: Map<LensOption, Boolean> = emptyMap(),
+    val stabilizationControlSupported: Boolean = false,
     val audioSupported: Boolean = false,
     val photoWhileRecording: Boolean = false,
 )
@@ -131,6 +134,7 @@ data class ClientStatus(
     val quality: RecordingQuality = RecordingQuality.FHD,
     val audioEnabled: Boolean = false,
     val hdrEnabled: Boolean = false,
+    val stabilizationRequested: Boolean = false,
     val videoStabilizationEnabled: Boolean = false,
     val previewStabilizationEnabled: Boolean = false,
     val lowLightBoostEnabled: Boolean = false,

@@ -15,10 +15,10 @@ Dashphone uses Bluetooth Classic RFCOMM only. It does not need internet access, 
 - Show the live rear-camera feed on the client for the full recording, or for 10 seconds after a standalone photo.
 - Choose from the recording qualities reported by the client: 4K, 1080p, 720p, or 480p.
 - Select 1× or the detected ultrawide factor, such as 0.5× or 0.6×. Separate rear camera IDs are supported.
-- Target 30 fps with quality-oriented bitrates (48 Mbps at 4K SDR) and automatically enable video stabilization where the camera reports support.
+- Target 30 fps with quality-oriented bitrates (48 Mbps at 4K SDR) and offer optional electronic video stabilization where the camera reports support.
 - Optionally record HLG 10-bit HDR only on lens/quality combinations advertised by the client camera.
 - Follow the phone's physical orientation, even when display rotation is locked, so a landscape mount produces correctly oriented media.
-- Match the client preview to the stabilized 16:9 recording frame instead of showing the camera's default 4:3 preview stream.
+- Use a full 16:9 client preview instead of the camera's default 4:3 stream; when stabilization is enabled, match its stabilized recording crop where supported.
 - Split long recording sessions into sequential one-hour files.
 - Automatically enable CameraX Low Light Boost for brighter night video when the selected camera and Android camera HAL support it.
 - Enable or disable microphone audio from the master.
@@ -128,6 +128,7 @@ Dashphone opens the same system camera devices and camera HAL used by the phone'
 - Use the **0.6× ultrawide** for the wider scenic field of view when there is plenty of light. Select the highest quality that the client actually reports; fall back to 1080p if 4K is not exposed for that camera ID.
 - Leave **HDR off** for the easiest editing and sharing. Enable HLG 10-bit for bright sky/land contrast only when the editing and delivery workflow is HDR-aware; HDR provides more tonal range, not extra optical detail.
 - Mount the client in landscape, keep it powered, avoid direct sun on the phone, and leave airflow around it. Sustained 4K encoding is thermally demanding on every phone.
+- Electronic stabilization is **off by default** to retain the ultrawide lens's widest field of view. Turn it on from the master for rough roads, preferably at 1080p/30 fps.
 - One press of **Start recording** remains one logical session, but the Gallery receives numbered files such as `part001`, `part002`, and so on. A very short gap can occur while CameraX finalizes an hour-long segment and opens the next.
 
 Dashphone requests 48 Mbps for 4K SDR, 20 Mbps for 1080p, 10 Mbps for 720p, and 4 Mbps for 480p; HDR requests 20% more. These are quality targets, and Android may adjust them to values supported by the hardware encoder. Before every segment Dashphone reserves enough free space for a full hour plus a 250 MiB safety margin. That is approximately 21.6 GB for 4K SDR, 25.9 GB for 4K HDR, or 9 GB for 1080p.
@@ -136,7 +137,7 @@ One-hour files are supported by Android's internal MediaStore volume and the Cam
 
 ### Stabilization research and bumpy roads
 
-Dashphone uses the strongest suitable real-time path that Android exposes portably: the selected lens's OIS where present plus CameraX video and preview stabilization. It requests a strict 16:9 preview and recording. Enabling stabilization on both streams asks the Fairphone camera HAL for Android's WYSIWYG stabilization mode, so the preview uses the same stabilized crop as the recording. If that combined mode is unavailable, Dashphone retries with video-only stabilization and labels the preview accordingly; if that also fails, it records without falsely claiming stabilization is active.
+Dashphone's master has an electronic-stabilization switch that is off by default because EIS crops the field of view. When enabled, Dashphone uses the strongest suitable real-time path that Android exposes portably: CameraX video and preview stabilization, alongside any OIS the camera HAL applies. It requests a strict 16:9 preview and recording. Enabling stabilization on both streams asks the Fairphone camera HAL for Android's WYSIWYG stabilization mode, so the preview uses the same stabilized crop as the recording. If that combined mode is unavailable, Dashphone retries with video-only stabilization and labels the preview accordingly; if that also fails, it records without falsely claiming stabilization is active. The switch controls electronic stabilization; the OEM camera HAL may still operate optical stabilization automatically because CameraX does not expose a portable OIS-off control.
 
 [Android guarantees CameraX video stabilization](https://developer.android.com/reference/androidx/camera/video/VideoCapabilities) only through 1920×1080 at 30 fps. Dashphone still requests it at 4K because some camera HALs support that combination, but **select 1080p for dependable stabilization on bumpy roads**. The master makes this limitation explicit when 4K is selected.
 

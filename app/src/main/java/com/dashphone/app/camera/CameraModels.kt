@@ -19,6 +19,7 @@ data class CaptureConfiguration(
     val lens: LensMode,
     val audioEnabled: Boolean,
     val hdrEnabled: Boolean = false,
+    val stabilizationEnabled: Boolean = false,
 )
 
 data class CameraCapabilities(

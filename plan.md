@@ -41,7 +41,7 @@ The phones communicate exclusively through bonded Bluetooth Classic RFCOMM—no 
 - Use CameraX for rear-camera capture:
   - Enumerate supported recording qualities per lens and report them to the master.
   - Query HLG 10-bit qualities per lens and expose HDR only for combinations reported by the device.
-  - Prefer matching CameraX preview/video stabilization, fall back to video-only stabilization, then to unstabilized capture if the camera HAL rejects both modes.
+  - Provide an electronic-stabilization switch that defaults off to preserve field of view. When enabled, prefer matching CameraX preview/video stabilization, fall back to video-only stabilization, then to unstabilized capture if the camera HAL rejects both modes.
   - Record at a deterministic 30 fps target and use higher quality-oriented bitrates.
   - Follow physical device orientation so a landscape-mounted client writes correctly oriented video and photo metadata even with rotation lock enabled.
   - Split long recordings into sequential one-hour MediaStore files while keeping one logical recording session active.

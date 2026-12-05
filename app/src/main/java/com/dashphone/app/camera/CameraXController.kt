@@ -456,10 +456,16 @@ class CameraXController(
         configuration: CaptureConfiguration,
     ): BoundUseCases {
         val modes = buildList {
-            if (target.stabilizationSupported && target.previewStabilizationSupported) {
+            if (
+                configuration.stabilizationEnabled &&
+                target.stabilizationSupported &&
+                target.previewStabilizationSupported
+            ) {
                 add(StabilizationMode.PREVIEW_AND_VIDEO)
             }
-            if (target.stabilizationSupported) add(StabilizationMode.VIDEO_ONLY)
+            if (configuration.stabilizationEnabled && target.stabilizationSupported) {
+                add(StabilizationMode.VIDEO_ONLY)
+            }
             add(StabilizationMode.OFF)
         }
         var lastFailure: IllegalArgumentException? = null

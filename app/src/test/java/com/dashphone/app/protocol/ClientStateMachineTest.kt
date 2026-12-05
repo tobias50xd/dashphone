@@ -46,6 +46,16 @@ class ClientStateMachineTest {
     }
 
     @Test
+    fun stabilizationCanChangeWhileCameraIsActiveButNotWhileRecording() {
+        val machine = ClientStateMachine(ClientState.ARMED_IDLE)
+        assertAccepted(machine.transition(CommandType.SET_STABILIZATION), ClientState.ARMED_IDLE)
+        assertAccepted(machine.transition(CommandType.START_CAMERA), ClientState.CAMERA_ACTIVE)
+        assertAccepted(machine.transition(CommandType.SET_STABILIZATION), ClientState.CAMERA_ACTIVE)
+        assertAccepted(machine.transition(CommandType.START_RECORDING), ClientState.RECORDING)
+        assertTrue(machine.transition(CommandType.SET_STABILIZATION) is TransitionResult.Rejected)
+    }
+
+    @Test
     fun disarmAlwaysReturnsPairedClientToStandby() {
         val machine = ClientStateMachine(ClientState.RECORDING)
         machine.disarm()

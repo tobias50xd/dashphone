@@ -43,4 +43,34 @@ class ProtocolCodecTest {
         val frame = ProtocolCodec.encode(ProtocolEnvelope(version = 9, id = "x", type = MessageTypes.HEARTBEAT))
         ProtocolCodec.read(ByteArrayInputStream(frame))
     }
+
+    @Test
+    fun stabilizationCommand_roundTripsDisabledSetting() {
+        val command = CommandEnvelope(
+            id = "stabilization-1",
+            type = CommandType.SET_STABILIZATION,
+            stabilizationEnabled = false,
+        )
+        val encoded = ProtocolJson.encodeToString(CommandEnvelope.serializer(), command)
+
+        assertEquals(
+            command,
+            ProtocolJson.decodeFromString(CommandEnvelope.serializer(), encoded),
+        )
+    }
+
+    @Test
+    fun legacyPayloads_defaultStabilizationControlToDisabled() {
+        val status = ProtocolJson.decodeFromString(
+            ClientStatus.serializer(),
+            "{\"state\":\"ARMED_IDLE\"}",
+        )
+        val capabilities = ProtocolJson.decodeFromString(
+            ClientCapabilities.serializer(),
+            "{}",
+        )
+
+        assertEquals(false, status.stabilizationRequested)
+        assertEquals(false, capabilities.stabilizationControlSupported)
+    }
 }

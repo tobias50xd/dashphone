@@ -264,6 +264,13 @@ class ClientForegroundService : LifecycleService() {
                         selected.quality in capabilities.hdrQualitiesByLens[selected.lens].orEmpty(),
                 ),
             )
+            commandProcessor.execute(
+                CommandEnvelope(
+                    UUID.randomUUID().toString(),
+                    CommandType.SET_STABILIZATION,
+                    stabilizationEnabled = currentSettings.stabilizationEnabled,
+                ),
+            )
         }
         val status = commandProcessor.currentStatus()
         ClientServiceBridge.updateStatus(status)
@@ -351,6 +358,9 @@ class ClientForegroundService : LifecycleService() {
                 CommandType.SET_LENS -> command.lens?.let { preferences.setLens(it) }
                 CommandType.SET_QUALITY -> command.quality?.let { preferences.setQuality(it) }
                 CommandType.SET_HDR -> command.hdrEnabled?.let { preferences.setHdrEnabled(it) }
+                CommandType.SET_STABILIZATION -> command.stabilizationEnabled?.let {
+                    preferences.setStabilizationEnabled(it)
+                }
                 else -> Unit
             }
         }

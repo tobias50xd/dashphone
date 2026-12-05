@@ -253,6 +253,12 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
                 viewModelScope.launch { preferences.setHdrEnabled(action.enabled) }
                 sendCommand(CommandType.SET_HDR, hdrEnabled = action.enabled)
             }
+            is DashphoneAction.SetStabilization -> {
+                sendCommand(
+                    CommandType.SET_STABILIZATION,
+                    stabilizationEnabled = action.enabled,
+                )
+            }
             DashphoneAction.ArmClient -> ClientForegroundService.start(
                 getApplication(),
                 ClientForegroundService.ACTION_ARM,
@@ -556,6 +562,7 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
         quality: RecordingQuality? = null,
         audioEnabled: Boolean? = null,
         hdrEnabled: Boolean? = null,
+        stabilizationEnabled: Boolean? = null,
     ) {
         viewModelScope.launch {
             val session = activeSession ?: return@launch showMasterMessage("Client is not connected")
@@ -567,6 +574,7 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
                 quality = quality,
                 audioEnabled = audioEnabled,
                 hdrEnabled = hdrEnabled,
+                stabilizationEnabled = stabilizationEnabled,
             )
             try {
                 val response = session.request(commandEnvelope(command))
@@ -649,8 +657,6 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
             .sortedByDescending { it.order }
             .map { it.displayName }
         val hdrAvailable = status.quality in latestCapabilities.hdrQualitiesByLens[status.lens].orEmpty()
-        val cameraActive = status.state == ClientState.CAMERA_ACTIVE ||
-            status.state == ClientState.RECORDING
         mutableState.value = mutableState.value.copy(
             master = current.copy(
                 clientState = status.state.toUiCapture(),
@@ -664,11 +670,12 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
                 audioEnabled = status.audioEnabled,
                 hdrEnabled = status.hdrEnabled,
                 hdrAvailable = hdrAvailable,
-                stabilizationEnabled = if (cameraActive) {
-                    status.videoStabilizationEnabled
-                } else {
-                    latestCapabilities.stabilizationByLens[status.lens] == true
-                },
+                stabilizationEnabled = status.stabilizationRequested,
+                stabilizationAvailable =
+                    latestCapabilities.stabilizationByLens[status.lens] == true,
+                stabilizationActive = status.videoStabilizationEnabled,
+                stabilizationControlSupported =
+                    latestCapabilities.stabilizationControlSupported,
                 lowLightBoostEnabled = status.lowLightBoostEnabled,
                 photoDuringRecordingSupported = latestCapabilities.photoWhileRecording,
             ),
@@ -772,6 +779,7 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
                 CommandType.SET_LENS,
                 CommandType.SET_QUALITY,
                 CommandType.SET_HDR,
+                CommandType.SET_STABILIZATION,
                 -> "Stop recording before changing the camera configuration."
                 else -> error.message
             }

@@ -21,6 +21,7 @@ data class StoredSettings(
     val lens: LensOption = LensOption.X1,
     val quality: RecordingQuality = RecordingQuality.FHD,
     val hdrEnabled: Boolean = false,
+    val stabilizationEnabled: Boolean = false,
     val standbyEnabled: Boolean = false,
 )
 
@@ -49,6 +50,8 @@ class AppPreferences(context: Context) {
     suspend fun setLens(lens: LensOption) = store.edit { it[Keys.LENS] = lens.name }
     suspend fun setQuality(quality: RecordingQuality) = store.edit { it[Keys.QUALITY] = quality.name }
     suspend fun setHdrEnabled(enabled: Boolean) = store.edit { it[Keys.HDR] = enabled }
+    suspend fun setStabilizationEnabled(enabled: Boolean) =
+        store.edit { it[Keys.STABILIZATION] = enabled }
     suspend fun setStandbyEnabled(enabled: Boolean) = store.edit { it[Keys.STANDBY] = enabled }
 
     private suspend fun update(key: Preferences.Key<String>, value: String?) {
@@ -63,6 +66,7 @@ class AppPreferences(context: Context) {
         lens = preferences[Keys.LENS].enumOrDefault(LensOption.X1),
         quality = preferences[Keys.QUALITY].enumOrDefault(RecordingQuality.FHD),
         hdrEnabled = preferences[Keys.HDR] ?: false,
+        stabilizationEnabled = preferences[Keys.STABILIZATION] ?: false,
         standbyEnabled = preferences[Keys.STANDBY] ?: false,
     )
 
@@ -74,6 +78,7 @@ class AppPreferences(context: Context) {
         val LENS = stringPreferencesKey("lens")
         val QUALITY = stringPreferencesKey("quality")
         val HDR = booleanPreferencesKey("hdr_enabled")
+        val STABILIZATION = booleanPreferencesKey("stabilization_enabled")
         val STANDBY = booleanPreferencesKey("standby_enabled")
     }
 }
