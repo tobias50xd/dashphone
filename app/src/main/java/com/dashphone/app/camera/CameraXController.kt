@@ -4,11 +4,16 @@ import android.Manifest
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
 import android.provider.MediaStore
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
+import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.MediaStoreOutputOptions
 import androidx.camera.video.Quality
@@ -24,6 +29,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executor
 import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -31,9 +37,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 
+@androidx.annotation.OptIn(markerClass = [ExperimentalCamera2Interop::class])
 class CameraXController(
     private val context: Context,
     private val lifecycleOwner: LifecycleOwner,
@@ -51,21 +59,11 @@ class CameraXController(
     private var recordingResult: CompletableDeferred<CaptureResult>? = null
 
     override suspend fun capabilities(): CameraCapabilities = withContext(mainDispatcher) {
-        val cameraProvider = getProvider()
-        val info = CameraSelector.DEFAULT_BACK_CAMERA
-            .filter(cameraProvider.availableCameraInfos)
-            .firstOrNull()
-            ?: return@withContext CameraCapabilities(emptyList(), false, false)
-
-        val supported = QualitySelector.getSupportedQualities(info)
-        val qualities = QUALITY_ORDER.filter { (_, cameraXQuality) ->
-            cameraXQuality in supported
-        }.map { it.first }
-        val minZoom = info.zoomState.value?.minZoomRatio ?: 1f
+        val targets = cameraTargets()
 
         CameraCapabilities(
-            qualities = qualities,
-            supportsUltraWide = minZoom <= ULTRAWIDE_ZOOM,
+            qualitiesByLens = targets.mapValues { it.value.qualities },
+            lensLabels = targets.mapValues { it.value.displayName },
             supportsPhotoWhileRecording = mutableState.value.photoWhileRecordingAvailable,
         )
     }
@@ -79,58 +77,43 @@ class CameraXController(
                 return@withContext CaptureResult.Failure("Camera permission is not granted")
             }
 
-            val available = capabilities()
-            if (configuration.quality !in available.qualities) {
+            val targets = cameraTargets()
+            val target = targets[configuration.lens]
+                ?: return@withContext CaptureResult.Failure(
+                    "This phone does not expose an ultrawide rear camera to Android apps",
+                )
+            if (configuration.quality !in target.qualities) {
                 return@withContext CaptureResult.Failure("Selected recording quality is not supported")
             }
-            if (configuration.lens == LensMode.ULTRAWIDE && !available.supportsUltraWide) {
-                return@withContext CaptureResult.Failure("This phone does not expose a 0.5x rear camera")
+
+            val previousConfiguration = mutableState.value.configuration
+                ?.takeIf { mutableState.value.cameraActive }
+            val cameraProvider = getProvider()
+            try {
+                bindTarget(cameraProvider, target, configuration)
+                CaptureResult.Success
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val message = error.message?.takeIf(String::isNotBlank)
+                    ?: "Unable to start the camera"
+                val rolledBack = previousConfiguration
+                    ?.takeIf { it != configuration }
+                    ?.let { previous ->
+                        targets[previous.lens]?.let { previousTarget ->
+                            try {
+                                bindTarget(cameraProvider, previousTarget, previous)
+                                true
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                false
+                            }
+                        }
+                    } == true
+                if (!rolledBack) clearBoundCamera(message)
+                CaptureResult.Failure(message)
             }
-
-            runCatching {
-                val cameraProvider = getProvider()
-                cameraProvider.unbindAll()
-
-                val quality = QUALITY_ORDER.first { it.first == configuration.quality }.second
-                val recorder = Recorder.Builder()
-                    .setQualitySelector(QualitySelector.from(quality))
-                    .build()
-                val newVideoCapture = VideoCapture.withOutput(recorder)
-                val newImageCapture = ImageCapture.Builder()
-                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                    .build()
-
-                val (camera, supportsConcurrentPhoto) = try {
-                    cameraProvider.bindToLifecycle(
-                        lifecycleOwner,
-                        CameraSelector.DEFAULT_BACK_CAMERA,
-                        newVideoCapture,
-                        newImageCapture,
-                    ) to true
-                } catch (_: IllegalArgumentException) {
-                    cameraProvider.unbindAll()
-                    cameraProvider.bindToLifecycle(
-                        lifecycleOwner,
-                        CameraSelector.DEFAULT_BACK_CAMERA,
-                        newVideoCapture,
-                    ) to false
-                }
-
-                val zoomRatio = if (configuration.lens == LensMode.ULTRAWIDE) ULTRAWIDE_ZOOM else 1f
-                camera.cameraControl.setZoomRatio(zoomRatio)
-                provider = cameraProvider
-                boundCamera = camera
-                videoCapture = newVideoCapture
-                imageCapture = if (supportsConcurrentPhoto) newImageCapture else null
-                mutableState.value = CameraRuntimeState(
-                    cameraActive = true,
-                    configuration = configuration,
-                    photoWhileRecordingAvailable = supportsConcurrentPhoto,
-                )
-            }.fold(
-                onSuccess = { CaptureResult.Success },
-                onFailure = { failure(it, "Unable to start the camera") },
-            )
         }
 
     override suspend fun stopCamera(): CaptureResult = withContext(mainDispatcher) {
@@ -141,6 +124,7 @@ class CameraXController(
         boundCamera = null
         videoCapture = null
         imageCapture = null
+        ClientCameraPreviewBridge.updatePreview(null)
         mutableState.value = CameraRuntimeState()
         CaptureResult.Success
     }
@@ -267,6 +251,7 @@ class CameraXController(
         boundCamera = null
         videoCapture = null
         imageCapture = null
+        ClientCameraPreviewBridge.updatePreview(null)
         mutableState.value = CameraRuntimeState()
     }
 
@@ -291,6 +276,235 @@ class CameraXController(
         }
     }
 
+    private suspend fun bindTarget(
+        cameraProvider: ProcessCameraProvider,
+        target: CameraTarget,
+        configuration: CaptureConfiguration,
+    ) {
+        cameraProvider.unbindAll()
+        val quality = QUALITY_ORDER.first { it.first == configuration.quality }.second
+        val recorder = Recorder.Builder()
+            .setQualitySelector(QualitySelector.from(quality))
+            .build()
+        val newVideoCapture = VideoCapture.withOutput(recorder)
+        val newImageCapture = ImageCapture.Builder()
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .build()
+        val newPreview = Preview.Builder().build()
+
+        var boundPreview: Preview? = newPreview
+        val (camera, supportsConcurrentPhoto) = try {
+            cameraProvider.bindToLifecycle(
+                lifecycleOwner,
+                target.selector,
+                newPreview,
+                newVideoCapture,
+                newImageCapture,
+            ) to true
+        } catch (_: IllegalArgumentException) {
+            cameraProvider.unbindAll()
+            try {
+                // Preserve photo+video on limited auxiliary cameras when a third stream fails.
+                boundPreview = null
+                cameraProvider.bindToLifecycle(
+                    lifecycleOwner,
+                    target.selector,
+                    newVideoCapture,
+                    newImageCapture,
+                ) to true
+            } catch (_: IllegalArgumentException) {
+                cameraProvider.unbindAll()
+                try {
+                    boundPreview = newPreview
+                    cameraProvider.bindToLifecycle(
+                        lifecycleOwner,
+                        target.selector,
+                        newPreview,
+                        newVideoCapture,
+                    ) to false
+                } catch (_: IllegalArgumentException) {
+                    cameraProvider.unbindAll()
+                    boundPreview = null
+                    cameraProvider.bindToLifecycle(
+                        lifecycleOwner,
+                        target.selector,
+                        newVideoCapture,
+                    ) to false
+                }
+            }
+        }
+
+        withTimeout(ZOOM_APPLY_TIMEOUT_MILLIS) {
+            applyZoom(camera, target.zoomRatio)
+        }
+        provider = cameraProvider
+        boundCamera = camera
+        videoCapture = newVideoCapture
+        imageCapture = if (supportsConcurrentPhoto) newImageCapture else null
+        ClientCameraPreviewBridge.updatePreview(boundPreview)
+        mutableState.value = CameraRuntimeState(
+            cameraActive = true,
+            configuration = configuration,
+            photoWhileRecordingAvailable = supportsConcurrentPhoto,
+        )
+    }
+
+    private suspend fun applyZoom(camera: Camera, zoomRatio: Float) {
+        val zoomState = camera.cameraInfo.zoomState.value
+            ?: error("Camera zoom information is unavailable")
+        require(zoomRatio in zoomState.minZoomRatio..zoomState.maxZoomRatio) {
+            "The selected ultrawide zoom is unavailable at this quality"
+        }
+        val future = camera.cameraControl.setZoomRatio(zoomRatio)
+        suspendCancellableCoroutine { continuation ->
+            future.addListener(
+                {
+                    runCatching { future.get() }
+                        .onSuccess {
+                            if (continuation.isActive) continuation.resume(Unit)
+                        }
+                        .onFailure {
+                            if (continuation.isActive) continuation.resumeWith(Result.failure(it))
+                        }
+                },
+                mainExecutor,
+            )
+            continuation.invokeOnCancellation { future.cancel(true) }
+        }
+    }
+
+    private fun clearBoundCamera(error: String) {
+        provider?.unbindAll()
+        boundCamera = null
+        videoCapture = null
+        imageCapture = null
+        ClientCameraPreviewBridge.updatePreview(null)
+        mutableState.value = CameraRuntimeState(error = error)
+    }
+
+    private suspend fun cameraTargets(): Map<LensMode, CameraTarget> {
+        val cameraProvider = getProvider()
+        val backCameras = cameraProvider.availableCameraInfos.filter { info ->
+            cameraCharacteristic(info, CameraCharacteristics.LENS_FACING) ==
+                CameraCharacteristics.LENS_FACING_BACK
+        }
+        val mainInfo = runCatching {
+            CameraSelector.DEFAULT_BACK_CAMERA.filter(backCameras).firstOrNull()
+        }.getOrNull() ?: backCameras.firstOrNull() ?: return emptyMap()
+        val mainId = cameraId(mainInfo)
+        val mainTarget = CameraTarget(
+            selector = selectorFor(mainInfo),
+            zoomRatio = 1f,
+            relativeFactor = 1f,
+            displayName = "1×",
+            qualities = supportedQualities(mainInfo),
+        )
+
+        // Some phones expose their ultrawide inside the main logical camera's zoom range.
+        val logicalWide = mainInfo.zoomState.value?.minZoomRatio
+            ?.takeIf { it < ULTRAWIDE_THRESHOLD }
+            ?.let { minZoom ->
+                CameraTarget(
+                    selector = selectorFor(mainInfo),
+                    zoomRatio = minZoom,
+                    relativeFactor = minZoom,
+                    displayName = zoomLabel(minZoom),
+                    qualities = mainTarget.qualities,
+                )
+            }
+
+        // Fairphone Gen 6 and several /e/OS devices expose ultrawide as a separate rear camera ID.
+        val mainOptics = optics(mainInfo)
+        val mainFocalLength = focalLength(mainInfo)
+        val separateWide = backCameras
+            .asSequence()
+            .filter { cameraId(it) != mainId }
+            .mapNotNull { info ->
+                val qualities = supportedQualities(info)
+                if (qualities.isEmpty()) return@mapNotNull null
+                val candidateOptics = optics(info)
+                val zoom = if (mainOptics != null && candidateOptics != null) {
+                    relativeZoomFactor(
+                        mainSensorWidth = mainOptics.sensorWidth,
+                        mainSensorHeight = mainOptics.sensorHeight,
+                        mainFocalLength = mainOptics.focalLength,
+                        candidateSensorWidth = candidateOptics.sensorWidth,
+                        candidateSensorHeight = candidateOptics.sensorHeight,
+                        candidateFocalLength = candidateOptics.focalLength,
+                    )
+                } else {
+                    null
+                }
+                // Some vendor HALs omit physical sensor size. A distinctly shorter reported focal
+                // length still lets us expose the bindable rear ID without inventing a zoom label.
+                val fallbackFactor = if (zoom == null && mainFocalLength != null) {
+                    focalLength(info)?.div(mainFocalLength)
+                } else {
+                    null
+                }
+                val relativeFactor = zoom ?: fallbackFactor ?: return@mapNotNull null
+                if (relativeFactor >= ULTRAWIDE_THRESHOLD) return@mapNotNull null
+                relativeFactor to CameraTarget(
+                    selector = selectorFor(info),
+                    zoomRatio = 1f,
+                    relativeFactor = relativeFactor,
+                    displayName = zoom?.let(::zoomLabel) ?: "Ultrawide",
+                    qualities = qualities,
+                )
+            }
+            .minByOrNull { it.first }
+            ?.second
+
+        return buildMap {
+            put(LensMode.NORMAL, mainTarget)
+            listOfNotNull(logicalWide, separateWide)
+                .minByOrNull(CameraTarget::relativeFactor)
+                ?.let { put(LensMode.ULTRAWIDE, it) }
+        }
+    }
+
+    private fun selectorFor(info: CameraInfo): CameraSelector {
+        val targetId = cameraId(info)
+        return CameraSelector.Builder()
+            .addCameraFilter { candidates ->
+                candidates.filter { candidate -> cameraId(candidate) == targetId }
+            }
+            .build()
+    }
+
+    private fun cameraId(info: CameraInfo): String = Camera2CameraInfo.from(info).cameraId
+
+    private fun supportedQualities(info: CameraInfo): List<CaptureQuality> {
+        val supported = QualitySelector.getSupportedQualities(info)
+        return QUALITY_ORDER.filter { (_, cameraXQuality) ->
+            cameraXQuality in supported
+        }.map { it.first }
+    }
+
+    private fun optics(info: CameraInfo): CameraOptics? {
+        val sensor = cameraCharacteristic(
+            info,
+            CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE,
+        ) ?: return null
+        val focalLength = cameraCharacteristic(
+            info,
+            CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS,
+        )?.minOrNull() ?: return null
+        return CameraOptics(sensor.width, sensor.height, focalLength)
+    }
+
+    private fun focalLength(info: CameraInfo): Float? = cameraCharacteristic(
+        info,
+        CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS,
+    )?.minOrNull()
+
+    private fun <T> cameraCharacteristic(
+        info: CameraInfo,
+        key: CameraCharacteristics.Key<T>,
+    ): T? = runCatching {
+        Camera2CameraInfo.from(info).getCameraCharacteristic(key)
+    }.getOrNull()
+
     private fun hasEnoughStorage(): Boolean = context.filesDir.usableSpace >= MIN_FREE_BYTES
 
     private fun failure(throwable: Throwable, fallback: String): CaptureResult.Failure {
@@ -302,7 +516,8 @@ class CameraXController(
     private fun timestamp(): String = FILE_TIMESTAMP.format(Date())
 
     private companion object {
-        const val ULTRAWIDE_ZOOM = 0.5f
+        const val ULTRAWIDE_THRESHOLD = 0.9f
+        const val ZOOM_APPLY_TIMEOUT_MILLIS = 5_000L
         const val MIN_FREE_BYTES = 250L * 1024L * 1024L
         const val RECORDING_FINALIZE_TIMEOUT_MILLIS = 15_000L
         val FILE_TIMESTAMP = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US)
@@ -313,4 +528,18 @@ class CameraXController(
             CaptureQuality.SD to Quality.SD,
         )
     }
+
+    private data class CameraTarget(
+        val selector: CameraSelector,
+        val zoomRatio: Float,
+        val relativeFactor: Float,
+        val displayName: String,
+        val qualities: List<CaptureQuality>,
+    )
+
+    private data class CameraOptics(
+        val sensorWidth: Float,
+        val sensorHeight: Float,
+        val focalLength: Float,
+    )
 }

@@ -147,9 +147,9 @@ fun MasterScreen(
                         )
                     }
                 }
-                if ("0.5×" !in state.availableLenses) {
+                if (state.availableLenses.size <= 1) {
                     Text(
-                        "0.5× is unavailable because the client did not report a compatible ultrawide camera.",
+                        "Ultrawide is unavailable because the client did not expose a compatible rear camera.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

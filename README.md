@@ -12,8 +12,9 @@ Dashphone uses Bluetooth Classic RFCOMM only. It does not need internet access, 
 - Start and stop the rear camera remotely.
 - Start and stop video recording remotely.
 - Take JPEG photos, including during recording when the client camera supports that use-case combination.
+- Show the live rear-camera feed on the client for the full recording, or for 10 seconds after a standalone photo.
 - Choose from the recording qualities reported by the client: 4K, 1080p, 720p, or 480p.
-- Select 1× or exact 0.5× when the client exposes an appropriate rear-camera zoom range.
+- Select 1× or the detected ultrawide factor, such as 0.5× or 0.6×. Separate rear camera IDs are supported.
 - Enable or disable microphone audio from the master.
 - Client battery, free-storage, connection, camera, recording, and error status on the master.
 - Screen-off client operation through an Android foreground service.
@@ -39,7 +40,7 @@ This arming behavior is required by current Android background camera and microp
 
 - Two Android phones with Bluetooth Classic support.
 - Android 10/API 29 or newer on both phones.
-- Bluetooth, camera, and notification permissions on the client.
+- Bluetooth, camera, notification, and **Show capture preview** permissions on the client.
 - Nearby-device permissions on both phones.
 - Microphone permission on the client only if recorded audio is wanted.
 - Java 17 and Android SDK 36 to build the project.
@@ -81,10 +82,10 @@ Android refuses to install a literally unsigned APK. The workflow therefore sign
 Pairing is attended and requires both phones to be unlocked.
 
 1. Open Dashphone on the camera phone and choose **Client**.
-2. Tap **Make client discoverable** and approve Android's discoverability request.
+2. Tap **Make discoverable and find master** and approve Android's discoverability request.
 3. Open Dashphone on the controller phone, choose **Master**, and tap **Find client phones**.
 4. Select the client. Approve Android's Bluetooth bonding prompt on both phones.
-5. On the client, tap **Make client discoverable** again to refresh the bonded-phone list, then select the bonded master.
+5. On the client, tap **Make discoverable and find master**. Select the master from the live nearby-phone list; unpaired devices are included when Android reports them as discoverable.
 6. Wait for the same six-digit verification code to appear on both phones.
 7. Compare the codes and tap **Codes match** on both phones.
 
@@ -94,10 +95,10 @@ Dashphone then saves the other phone as its only trusted peer. Use **Unpair** in
 
 On the Client:
 
-1. Grant Nearby devices, Camera, and Notifications. Grant Microphone if audio recording is needed.
+1. Grant Nearby devices, Camera, Notifications, and **Show capture preview**. Grant Microphone if audio recording is needed.
 2. Tap **Arm client** while the app is visible.
 3. Confirm that the persistent Dashphone notification is present.
-4. The client screen can now be locked or turned off.
+4. The client screen can now be locked or turned off while waiting. It wakes to show the live view when capture begins.
 
 On the Master:
 
@@ -107,7 +108,13 @@ On the Master:
 4. Use **Start recording**, **Stop recording**, or **Take photo**.
 5. Tap **Stop camera** after recording is finished.
 
-Lens and quality controls are locked during recording. If 0.5× is not shown, the client did not report an exact 0.5 rear-camera range. If the Photo button is disabled during recording, that camera cannot bind CameraX video and still-image capture together at the selected configuration.
+Lens and quality controls are locked during recording. Dashphone calculates the ultrawide label from the system camera metadata, so phones such as Fairphone Gen 6 can show 0.6× while other devices show 0.5×. If the Photo button is disabled during recording, that camera cannot bind CameraX video and still-image capture together at the selected configuration.
+
+Starting a recording opens the live feed on the client and keeps its display awake until recording stops. A photo taken outside recording shows the live feed for at least 10 seconds. The preview has a local **Stop recording** button; the recording itself remains owned by the foreground service and is not interrupted by activity recreation.
+
+Android treats a foreground service as background when deciding whether it may open an activity. Dashphone therefore asks the client user for Android's **Display over other apps** approval, labeled **Show capture preview** in the app. It uses that approval only to bring this visible full-screen capture preview forward over the lock screen; Dashphone does not create an invisible overlay.
+
+Dashphone opens the same system camera devices and camera HAL used by the phone's stock camera. Android does not provide an API for embedding or remotely controlling the stock camera application itself; launching that app would require a visible screen and would break background capture.
 
 ## Architecture
 
@@ -154,6 +161,7 @@ The repository includes unit tests for:
 - RFCOMM length-prefixed framing.
 - Reconnect backoff.
 - Request/response correlation, timeouts, and duplicate-command idempotence.
+- Relative ultrawide-factor calculation and client-facing lens labels.
 
 Run them with:
 
@@ -183,6 +191,10 @@ Open Dashphone on the client and tap **Arm client**. Android does not allow a ba
 - Use **Reconnect** on the master.
 - If trust information no longer matches, unpair inside Dashphone and repeat the attended pairing flow.
 
+### Only already-paired phones are listed
+
+Approve **Nearby devices** on both phones, make the client discoverable, then tap **Find client phones** on the master. Dashphone listens for the privileged Android Bluetooth discovery broadcasts required for live unpaired-device results. If a scan still cannot start, turn Bluetooth off and on once and retry while both pairing screens remain open.
+
 ### The client service stops
 
 Open the client's Android app settings and allow unrestricted background battery use if the manufacturer offers that option. Foreground services improve reliability, but Android and manufacturer task managers can still terminate applications; “always running” cannot be guaranteed on every phone.
@@ -198,11 +210,12 @@ Check the free-storage value on the master. Dashphone rejects new recordings bel
 ## Known limitations
 
 - Bluetooth range and reliability depend on both phones and the surrounding environment.
-- There is no live preview and captured media remains on the client.
-- 0.5× requires hardware/CameraX support; digital zoom cannot create a wider field of view.
+- The live preview is local to the client; it is not streamed to the master, and captured media remains on the client.
+- Ultrawide requires the camera to be exposed through Android's camera service. Dashphone supports both logical zoom ranges and separate rear camera IDs.
 - Some phones cannot capture a full-resolution photo while recording video.
 - CameraX and OEM camera implementations may expose different quality combinations.
 - Standby can resume after reboot, but camera arming cannot.
+- A manufacturer can still override Android's background-launch exception; the ongoing camera notification and privacy indicator remain visible if it blocks the preview.
 - The initial release controls the rear camera only.
 
 ## License

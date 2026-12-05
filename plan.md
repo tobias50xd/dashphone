@@ -35,14 +35,15 @@ The phones communicate exclusively through bonded Bluetooth Classic RFCOMM—no 
 - Run a `connectedDevice` foreground service for Bluetooth standby, with a persistent notification and disconnect/stop action.
 - Restore Bluetooth standby after reboot where Android permits it, but show **Not armed** until the user opens the app and taps **Arm client**.
 - Arming starts the correctly typed camera/microphone foreground service while the activity is visible. It remains usable after the screen is turned off.
-- Require camera, Bluetooth, notification, and optional microphone permissions before arming; silent recording remains available if microphone permission is declined.
+- Require camera, Bluetooth, notification, and display-over-other-apps approval before arming; silent recording remains available if optional microphone permission is declined.
 - Expose an explicit **Disarm** notification action that stops any recording, releases the camera, and prevents further remote capture.
 - Use CameraX for rear-camera capture:
   - Enumerate supported recording qualities per lens and report them to the master.
   - Default to the highest supported quality; allow selection only while not recording.
-  - Offer 1× and exact 0.5× only when the camera reports support for a 0.5 zoom ratio or usable ultrawide rear camera.
+  - Offer 1× and the detected ultrawide factor when Android exposes either a logical zoom range or a separate ultrawide rear camera.
   - Lock lens and quality controls during recording.
   - Attempt a VideoCapture + ImageCapture binding for each selected configuration. Allow photos during recording only when that combination succeeds; otherwise report the limitation and disable the button.
+  - Bind a Preview use case to the service-owned camera session. Show it on the client for the full recording or at least 10 seconds after a standalone photo, without transferring video over Bluetooth.
 - Save videos under `Movies/Dashphone` and photos under `Pictures/Dashphone` through MediaStore so they appear in the client Gallery.
 - Reject recording when storage is critically low, stop safely on an insufficient-storage event, and return the finalized media name/result to the master.
 
@@ -53,7 +54,7 @@ The phones communicate exclusively through bonded Bluetooth Classic RFCOMM—no 
   - Client armed/camera/recording state.
   - Start/stop camera and recording controls.
   - Photo shutter control.
-  - 1×/0.5× selector with unsupported options disabled and explained.
+  - 1×/ultrawide selector with unsupported options disabled and explained.
   - Supported-quality selector, defaulting to highest.
   - Recording-audio toggle.
   - Recording timer, client battery/free-space indicators, and command feedback.
@@ -64,7 +65,7 @@ The phones communicate exclusively through bonded Bluetooth Classic RFCOMM—no 
   - Trusted-master identity and unpair option.
   - Current camera/recording status and local Stop action.
   - Guidance for unrestricted battery settings when an OEM aggressively terminates background services.
-- Neither live preview nor media transfer is included; captured files remain on the client.
+- The client shows a local live preview during capture; no live preview or media is transferred to the master, and captured files remain on the client.
 
 ## Public Interfaces and State
 
@@ -77,7 +78,7 @@ The phones communicate exclusively through bonded Bluetooth Classic RFCOMM—no 
 
 - Unit-test protocol framing, malformed input, version negotiation, command correlation, duplicate IDs, timeout handling, and reconnect backoff.
 - Unit-test every client state transition and invalid-command response.
-- Test capability mapping, quality ordering, 0.5× availability, storage thresholds, and audio-permission fallback.
+- Test capability mapping, quality ordering, ultrawide availability, storage thresholds, and audio-permission fallback.
 - Instrument permission, onboarding, role persistence, foreground notification, reboot recovery, MediaStore output, and Disarm behavior.
 - Run CameraX tests for video, still capture, insufficient storage, screen-off recording, concurrent photo capability, and lens/quality rebinding.
 - Validate on two physical Android phones for initial bonding, reconnect, Bluetooth loss during recording, client process termination, reboot, screen-off commands, and out-of-range recovery.
@@ -93,4 +94,4 @@ The phones communicate exclusively through bonded Bluetooth Classic RFCOMM—no 
 - The client must be manually armed once after reboot or service termination because current Android versions prohibit silently starting camera/microphone access from a background Bluetooth command.
 - Initial Bluetooth bonding and one-time app pairing require both phones to be unlocked and attended.
 - Commands operate only within practical Bluetooth range.
-- This release controls the rear camera only and does not provide live video preview or copy media to the master.
+- This release controls the rear camera only, keeps the live preview local to the client, and does not copy media to the master.

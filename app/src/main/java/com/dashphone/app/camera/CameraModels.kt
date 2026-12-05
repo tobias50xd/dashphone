@@ -11,7 +11,7 @@ enum class CaptureQuality(val wireName: String) {
 
 enum class LensMode(val wireName: String) {
     NORMAL("1.0x"),
-    ULTRAWIDE("0.5x"),
+    ULTRAWIDE("ultrawide"),
 }
 
 data class CaptureConfiguration(
@@ -21,10 +21,14 @@ data class CaptureConfiguration(
 )
 
 data class CameraCapabilities(
-    val qualities: List<CaptureQuality>,
-    val supportsUltraWide: Boolean,
+    val qualitiesByLens: Map<LensMode, List<CaptureQuality>>,
+    val lensLabels: Map<LensMode, String>,
     val supportsPhotoWhileRecording: Boolean,
-)
+) {
+    val supportsUltraWide: Boolean get() = LensMode.ULTRAWIDE in qualitiesByLens
+
+    fun qualities(lens: LensMode): List<CaptureQuality> = qualitiesByLens[lens].orEmpty()
+}
 
 data class CameraRuntimeState(
     val cameraActive: Boolean = false,

@@ -21,6 +21,7 @@ enum class PermissionKind(val label: String, val required: Boolean) {
     BLUETOOTH("Nearby devices", true),
     CAMERA("Camera", true),
     NOTIFICATIONS("Notifications", true),
+    LIVE_PREVIEW("Show capture preview", true),
     MICROPHONE("Microphone audio", false),
 }
 
@@ -41,6 +42,7 @@ data class PairingUiState(
     val devices: List<BluetoothDeviceUi> = emptyList(),
     val pairingCode: String? = null,
     val peerName: String? = null,
+    val locallyConfirmed: Boolean = false,
     val error: String? = null,
 )
 

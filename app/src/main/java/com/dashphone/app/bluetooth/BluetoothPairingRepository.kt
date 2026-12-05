@@ -12,8 +12,15 @@ import androidx.annotation.RequiresPermission
 import androidx.core.content.ContextCompat
 import java.io.Closeable
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+sealed interface BluetoothBondEvent {
+    data class Bonded(val peer: BluetoothPeer) : BluetoothBondEvent
+    data class Failed(val address: String) : BluetoothBondEvent
+}
 
 /** Android discovery/bonding boundary; callers can replace it with a fake in UI tests. */
 class BluetoothPairingRepository(
@@ -26,6 +33,8 @@ class BluetoothPairingRepository(
     val discoveredPeers: StateFlow<List<BluetoothPeer>> = _discoveredPeers.asStateFlow()
     private val _isDiscovering = MutableStateFlow(false)
     val isDiscovering: StateFlow<Boolean> = _isDiscovering.asStateFlow()
+    private val _bondEvents = MutableSharedFlow<BluetoothBondEvent>(extraBufferCapacity = 8)
+    val bondEvents: SharedFlow<BluetoothBondEvent> = _bondEvents
 
     private val receiver = object : BroadcastReceiver() {
         @SuppressLint("MissingPermission")
@@ -33,9 +42,27 @@ class BluetoothPairingRepository(
             when (intent?.action) {
                 BluetoothAdapter.ACTION_DISCOVERY_STARTED -> _isDiscovering.value = true
                 BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> _isDiscovering.value = false
-                BluetoothDevice.ACTION_FOUND,
-                BluetoothDevice.ACTION_BOND_STATE_CHANGED
-                -> intent.bluetoothDevice()?.let(::upsert)
+                BluetoothDevice.ACTION_FOUND -> intent.bluetoothDevice()?.let(::upsert)
+                BluetoothDevice.ACTION_BOND_STATE_CHANGED -> intent.bluetoothDevice()?.let { device ->
+                    upsert(device)
+                    val current = intent.getIntExtra(
+                        BluetoothDevice.EXTRA_BOND_STATE,
+                        BluetoothDevice.ERROR,
+                    )
+                    val previous = intent.getIntExtra(
+                        BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE,
+                        BluetoothDevice.ERROR,
+                    )
+                    when {
+                        current == BluetoothDevice.BOND_BONDED -> {
+                            _bondEvents.tryEmit(BluetoothBondEvent.Bonded(device.toPeer()))
+                        }
+                        current == BluetoothDevice.BOND_NONE &&
+                            previous == BluetoothDevice.BOND_BONDING -> {
+                            _bondEvents.tryEmit(BluetoothBondEvent.Failed(device.address))
+                        }
+                    }
+                }
             }
         }
     }
@@ -51,7 +78,9 @@ class BluetoothPairingRepository(
             appContext,
             receiver,
             filter,
-            ContextCompat.RECEIVER_NOT_EXPORTED,
+            // Bluetooth broadcasts originate from a privileged Bluetooth process rather than
+            // the app or system UID. Android therefore requires an exported dynamic receiver.
+            ContextCompat.RECEIVER_EXPORTED,
         )
     }
 
@@ -70,15 +99,18 @@ class BluetoothPairingRepository(
         Manifest.permission.BLUETOOTH_SCAN,
     ])
     fun startDiscovery(): Boolean {
+        if (adapter.isDiscovering) return true
         peersByAddress.clear()
         adapter.bondedDevices.forEach { upsert(it) }
-        if (adapter.isDiscovering) adapter.cancelDiscovery()
         return adapter.startDiscovery()
     }
 
     @RequiresPermission(Manifest.permission.BLUETOOTH_SCAN)
     fun cancelDiscovery() {
-        if (adapter.isDiscovering) adapter.cancelDiscovery()
+        if (adapter.isDiscovering) {
+            adapter.cancelDiscovery()
+            _isDiscovering.value = false
+        }
     }
 
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
@@ -93,7 +125,9 @@ class BluetoothPairingRepository(
         )
     }
 
+    @SuppressLint("MissingPermission")
     override fun close() {
+        runCatching { cancelDiscovery() }
         runCatching { appContext.unregisterReceiver(receiver) }
     }
 

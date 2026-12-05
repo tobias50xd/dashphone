@@ -46,7 +46,7 @@ fun PairingScreen(
                 subtitle = if (state.role == AppRole.MASTER) {
                     "Select the client phone. Android may ask you to approve Bluetooth pairing on both devices."
                 } else {
-                    "Make this phone visible, then select it from the master phone."
+                    "Make this phone visible, then select either phone from the other's nearby-device list."
                 },
             )
 
@@ -55,10 +55,24 @@ fun PairingScreen(
                     Text("Confirm this code", style = MaterialTheme.typography.titleMedium)
                     Text(code, style = MaterialTheme.typography.displaySmall)
                     Text("Only continue if the same code appears on both phones.")
-                    Button(
-                        onClick = { onAction(DashphoneAction.ConfirmPairingCode) },
+                    if (state.locallyConfirmed) {
+                        Text("Confirmed. Waiting for the other phone…")
+                    } else {
+                        Button(
+                            onClick = { onAction(DashphoneAction.ConfirmPairingCode) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text("Codes match") }
+                    }
+                    OutlinedButton(
+                        onClick = { onAction(DashphoneAction.CancelPairing) },
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text("Codes match") }
+                    ) { Text("Cancel") }
+                }
+            } ?: state.peerName?.let { peerName ->
+                SectionCard {
+                    Text("Connecting securely", style = MaterialTheme.typography.titleMedium)
+                    Text("Waiting for $peerName…")
+                    CircularProgressIndicator()
                     OutlinedButton(
                         onClick = { onAction(DashphoneAction.CancelPairing) },
                         modifier = Modifier.fillMaxWidth(),
@@ -109,22 +123,30 @@ fun PairingScreen(
             } else {
                 Button(
                     onClick = { onAction(DashphoneAction.MakeDiscoverable) },
+                    enabled = !state.discovering,
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("Make client discoverable") }
+                ) {
+                    if (state.discovering) {
+                        CircularProgressIndicator(Modifier.padding(end = 12.dp))
+                        Text("Searching…")
+                    } else {
+                        Text("Make discoverable and find master")
+                    }
+                }
                 Text(
-                    "Discoverability is temporary. You can turn it off after the phones are paired.",
+                    "Discoverability is temporary. Nearby unpaired and already bonded phones appear below.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (state.devices.isNotEmpty()) {
                     SectionCard {
-                        Text("Bonded phones", style = MaterialTheme.typography.titleMedium)
+                        Text("Nearby phones", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "After Android finishes Bluetooth pairing, select the master phone here.",
+                            "Select the master. Android will ask both phones to approve bonding if needed.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        state.devices.filter { it.bonded }.forEachIndexed { index, device ->
+                        state.devices.forEachIndexed { index, device ->
                             if (index > 0) HorizontalDivider()
                             Row(
                                 Modifier
@@ -134,7 +156,14 @@ fun PairingScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(device.name)
+                                Column {
+                                    Text(device.name)
+                                    Text(
+                                        if (device.bonded) "Already bonded" else "Tap to pair",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                                 Text("Select", color = MaterialTheme.colorScheme.primary)
                             }
                         }

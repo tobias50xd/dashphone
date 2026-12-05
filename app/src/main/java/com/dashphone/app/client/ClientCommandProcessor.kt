@@ -52,7 +52,9 @@ class ClientCommandProcessor(
     suspend fun arm(): ClientStatus = mutex.withLock {
         stateMachine.arm()
         val capabilities = runCatching { camera.capabilities() }.getOrNull()
-        capabilities?.qualities?.firstOrNull()?.let { configuration = configuration.copy(quality = it) }
+        capabilities?.qualities(LensMode.NORMAL)?.firstOrNull()?.let {
+            configuration = configuration.copy(quality = it)
+        }
         status()
     }
 
@@ -72,12 +74,14 @@ class ClientCommandProcessor(
         }
 
         if (command.type == CommandType.GET_CAPABILITIES) {
+            lastError = null
             return@withLock execution(
                 acknowledgement = Acknowledgement(true, stateMachine.state),
                 capabilities = protocolCapabilities(camera.capabilities()),
             )
         }
         if (command.type == CommandType.GET_STATUS) {
+            lastError = null
             return@withLock execution(Acknowledgement(true, stateMachine.state))
         }
 
@@ -115,10 +119,22 @@ class ClientCommandProcessor(
             LensOption.X05 -> LensMode.ULTRAWIDE
             null -> return CaptureResult.Failure("Lens is required")
         }
-        val next = configuration.copy(lens = requested)
+        val capabilities = camera.capabilities()
+        val supportedQualities = capabilities.qualities(requested)
+        if (supportedQualities.isEmpty()) {
+            return CaptureResult.Failure("The selected rear camera is not available")
+        }
+        val next = configuration.copy(
+            lens = requested,
+            quality = configuration.quality.takeIf { it in supportedQualities }
+                ?: supportedQualities.first(),
+        )
         if (stateMachine.state == ClientState.CAMERA_ACTIVE) {
             val result = camera.startCamera(next)
             if (result !is CaptureResult.Failure) configuration = next
+            if (result is CaptureResult.Failure && !camera.state.value.cameraActive) {
+                stateMachine.transition(CommandType.STOP_CAMERA)
+            }
             return result
         }
         configuration = next
@@ -128,10 +144,16 @@ class ClientCommandProcessor(
     private suspend fun updateQuality(quality: RecordingQuality?): CaptureResult {
         val requested = quality?.toCameraQuality()
             ?: return CaptureResult.Failure("Recording quality is required")
+        if (requested !in camera.capabilities().qualities(configuration.lens)) {
+            return CaptureResult.Failure("Recording quality is unavailable for the selected lens")
+        }
         val next = configuration.copy(quality = requested)
         if (stateMachine.state == ClientState.CAMERA_ACTIVE) {
             val result = camera.startCamera(next)
             if (result !is CaptureResult.Failure) configuration = next
+            if (result is CaptureResult.Failure && !camera.state.value.cameraActive) {
+                stateMachine.transition(CommandType.STOP_CAMERA)
+            }
             return result
         }
         configuration = next
@@ -166,8 +188,15 @@ class ClientCommandProcessor(
             batteryPercent = deviceStatus.batteryPercent(),
             freeStorageBytes = deviceStatus.freeStorageBytes(),
             lastMediaName = cameraState.lastSavedName,
-            lastError = lastError ?: cameraState.error?.let {
-                ProtocolError(ErrorCode.CAMERA_FAILURE, it)
+            lastError = lastError ?: cameraState.error?.let { message ->
+                ProtocolError(
+                    code = if (message.contains("recording", ignoreCase = true)) {
+                        ErrorCode.RECORDING_FAILURE
+                    } else {
+                        ErrorCode.CAMERA_FAILURE
+                    },
+                    message = message,
+                )
             },
         )
     }
@@ -178,9 +207,24 @@ class ClientCommandProcessor(
             if (value.supportsUltraWide) add(LensOption.X05)
         },
         qualitiesByLens = buildMap {
-            put(LensOption.X1, value.qualities.map(CaptureQuality::toProtocolQuality))
+            put(
+                LensOption.X1,
+                value.qualities(LensMode.NORMAL).map(CaptureQuality::toProtocolQuality),
+            )
             if (value.supportsUltraWide) {
-                put(LensOption.X05, value.qualities.map(CaptureQuality::toProtocolQuality))
+                put(
+                    LensOption.X05,
+                    value.qualities(LensMode.ULTRAWIDE).map(CaptureQuality::toProtocolQuality),
+                )
+            }
+        },
+        lensLabels = buildMap {
+            put(LensOption.X1, value.lensLabels[LensMode.NORMAL] ?: "1×")
+            if (value.supportsUltraWide) {
+                put(
+                    LensOption.X05,
+                    value.lensLabels[LensMode.ULTRAWIDE] ?: LensOption.X05.displayName,
+                )
             }
         },
         audioSupported = true,

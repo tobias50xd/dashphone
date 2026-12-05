@@ -12,11 +12,13 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
+import com.dashphone.app.CapturePreviewActivity
 import com.dashphone.app.MainActivity
 import com.dashphone.app.R
 import com.dashphone.app.bluetooth.BluetoothConnectionState
@@ -85,6 +87,16 @@ class ClientForegroundService : LifecycleService() {
         runtimeJob?.cancel()
         lifecycleScope.launch { session?.stop() }
         cameraController.release()
+        if (::commandProcessor.isInitialized) {
+            ClientServiceBridge.updateStatus(
+                commandProcessor.currentStatus().copy(
+                    state = ClientState.STANDBY,
+                    connected = false,
+                    armed = false,
+                    recordingElapsedMs = 0,
+                ),
+            )
+        }
         ClientServiceBridge.updateConnection(BluetoothConnectionState.Stopped)
         super.onDestroy()
     }
@@ -179,6 +191,17 @@ class ClientForegroundService : LifecycleService() {
                 lastError = ProtocolError(
                     ErrorCode.PERMISSION_DENIED,
                     "Camera permission is required to arm the client",
+                ),
+            )
+            ClientServiceBridge.updateStatus(status)
+            updateNotification(status)
+            return
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            val status = commandProcessor.currentStatus().copy(
+                lastError = ProtocolError(
+                    ErrorCode.PERMISSION_DENIED,
+                    "Allow Show capture preview before arming the client",
                 ),
             )
             ClientServiceBridge.updateStatus(status)
@@ -293,6 +316,19 @@ class ClientForegroundService : LifecycleService() {
         }
 
         val execution = commandProcessor.execute(command)
+        // Local truth and capture disclosure must not depend on a Bluetooth ACK write succeeding.
+        ClientServiceBridge.updateStatus(execution.status)
+        execution.capabilities?.withPermissionSupport()?.let(ClientServiceBridge::updateCapabilities)
+        updateNotification(execution.status)
+        if (execution.acknowledgement.accepted) {
+            when (command.type) {
+                CommandType.START_RECORDING -> showCameraPreview(recording = true)
+                CommandType.TAKE_PHOTO -> showCameraPreview(
+                    recording = execution.status.state == ClientState.RECORDING,
+                )
+                else -> Unit
+            }
+        }
         if (execution.acknowledgement.accepted) {
             when (command.type) {
                 CommandType.SET_AUDIO -> command.audioEnabled?.let { preferences.setAudioEnabled(it) }
@@ -311,10 +347,18 @@ class ClientForegroundService : LifecycleService() {
             else -> response(envelope, MessageTypes.ACK, execution.acknowledgement)
         }
         activeSession.respondOnce(envelope, reply)
-        ClientServiceBridge.updateStatus(execution.status)
-        execution.capabilities?.withPermissionSupport()?.let(ClientServiceBridge::updateCapabilities)
-        updateNotification(execution.status)
         sendStatus(activeSession, execution.status)
+    }
+
+    private fun showCameraPreview(recording: Boolean) {
+        runCatching {
+            startActivity(
+                CapturePreviewActivity.intent(this, recording).addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                ),
+            )
+        }
     }
 
     private suspend fun sendStatus(activeSession: ProtocolSession, status: ClientStatus) {

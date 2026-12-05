@@ -10,6 +10,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.dashphone.app.bluetooth.BluetoothConnectionState
+import com.dashphone.app.bluetooth.BluetoothBondEvent
 import com.dashphone.app.bluetooth.BluetoothPairingRepository
 import com.dashphone.app.bluetooth.BluetoothPeer
 import com.dashphone.app.bluetooth.PairingCodeGenerator
@@ -24,6 +25,7 @@ import com.dashphone.app.protocol.ClientState
 import com.dashphone.app.protocol.ClientStatus
 import com.dashphone.app.protocol.CommandEnvelope
 import com.dashphone.app.protocol.CommandType
+import com.dashphone.app.protocol.ErrorCode
 import com.dashphone.app.protocol.LensOption
 import com.dashphone.app.protocol.MessageTypes
 import com.dashphone.app.protocol.PairingPayload
@@ -44,6 +46,7 @@ import com.dashphone.app.ui.PairingUiState
 import com.dashphone.app.ui.PermissionKind
 import com.dashphone.app.ui.PermissionUiState
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -74,6 +77,7 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
     private var pendingBondAddress: String? = null
     private var latestRemoteStatus = ClientStatus()
     private var latestCapabilities = ClientCapabilities()
+    private var latestLocalCapabilities = ClientCapabilities()
     private var permissions = PermissionKind.entries.associateWith { false }
 
     init {
@@ -118,6 +122,24 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 }
             }
+            viewModelScope.launch {
+                repository.bondEvents.collect { event ->
+                    when (event) {
+                        is BluetoothBondEvent.Bonded -> {
+                            if (event.peer.address == pendingBondAddress) {
+                                pendingBondAddress = null
+                                beginPairing(event.peer)
+                            }
+                        }
+                        is BluetoothBondEvent.Failed -> {
+                            if (event.address == pendingBondAddress) {
+                                pendingBondAddress = null
+                                pairingError("Android Bluetooth pairing was canceled or rejected")
+                            }
+                        }
+                    }
+                }
+            }
         }
         viewModelScope.launch {
             ClientServiceBridge.status.collect(::applyLocalClientStatus)
@@ -128,6 +150,14 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
                 mutableState.value = mutableState.value.copy(
                     client = current.copy(connection = connection.toUiConnection()),
                 )
+            }
+        }
+        viewModelScope.launch {
+            ClientServiceBridge.capabilities.collect { capabilities ->
+                if (capabilities != null) {
+                    latestLocalCapabilities = capabilities
+                    applyLocalClientStatus(ClientServiceBridge.status.value)
+                }
             }
         }
         viewModelScope.launch {
@@ -161,21 +191,24 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
                     pairing = currentPairingState(action.role),
                 )
             }
-            DashphoneAction.ChangeRole -> viewModelScope.launch {
-                if (mutableState.value.role == AppRole.CLIENT && settings.standbyEnabled) {
-                    ClientForegroundService.start(
-                        getApplication(),
-                        ClientForegroundService.ACTION_STOP_SERVICE,
-                    )
+            DashphoneAction.ChangeRole -> {
+                resetPairingTransient()
+                viewModelScope.launch {
+                    if (mutableState.value.role == AppRole.CLIENT && settings.standbyEnabled) {
+                        ClientForegroundService.start(
+                            getApplication(),
+                            ClientForegroundService.ACTION_STOP_SERVICE,
+                        )
+                    }
+                    stopRuntime()
+                    preferences.clearTrustedDevice()
+                    preferences.setRole(null)
+                    mutableState.value = DashphoneUiState()
                 }
-                stopRuntime()
-                preferences.clearTrustedDevice()
-                preferences.setRole(null)
-                mutableState.value = DashphoneUiState()
             }
             DashphoneAction.StartDiscovery -> startDiscovery()
             is DashphoneAction.SelectDevice -> selectDevice(action.address)
-            DashphoneAction.MakeDiscoverable -> showBondedDevicesForClient()
+            DashphoneAction.MakeDiscoverable -> discoverPeersForClient()
             DashphoneAction.ConfirmPairingCode -> confirmPairing()
             DashphoneAction.CancelPairing -> cancelPairing()
             DashphoneAction.RetryConnection -> viewModelScope.launch {
@@ -199,7 +232,11 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
             )
             DashphoneAction.TakePhoto -> sendCommand(CommandType.TAKE_PHOTO)
             is DashphoneAction.SetLens -> {
-                val lens = LensOption.entries.firstOrNull { it.displayName == action.lens } ?: return
+                val lens = latestCapabilities.lensLabels.entries
+                    .firstOrNull { it.value == action.lens }
+                    ?.key
+                    ?: LensOption.entries.firstOrNull { it.displayName == action.lens }
+                    ?: return
                 viewModelScope.launch { preferences.setLens(lens) }
                 sendCommand(CommandType.SET_LENS, lens = lens)
             }
@@ -253,26 +290,52 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
+    fun onDiscoverabilityResult(approved: Boolean) {
+        if (approved) {
+            discoverPeersForClient()
+        } else {
+            pairingError("The client must be discoverable before an unpaired master can find it")
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private fun startDiscovery() {
         val repository = pairingRepository ?: return pairingError("Bluetooth is unavailable")
         if (!hasBluetoothPermissions()) return pairingError("Nearby-device permission is required")
+        if (!runCatching { repository.isEnabled() }.getOrDefault(false)) {
+            return pairingError("Turn on Bluetooth, then try again")
+        }
+        clearPairingError()
         runCatching { repository.startDiscovery() }
-            .onFailure { pairingError("Nearby-device permission is required") }
+            .onSuccess { started ->
+                if (!started) pairingError("Android could not start Bluetooth discovery. Try again.")
+            }
+            .onFailure { pairingError("Could not search for nearby phones") }
     }
 
     @SuppressLint("MissingPermission")
-    private fun showBondedDevicesForClient() {
+    private fun discoverPeersForClient() {
         val role = mutableState.value.role ?: return
+        val repository = pairingRepository ?: return pairingError("Bluetooth is unavailable")
         if (!hasBluetoothPermissions()) return pairingError("Nearby-device permission is required")
-        val peers = runCatching { pairingRepository?.bondedPeers().orEmpty() }.getOrDefault(emptyList())
+        if (!runCatching { repository.isEnabled() }.getOrDefault(false)) {
+            return pairingError("Turn on Bluetooth, then try again")
+        }
+        clearPairingError()
+        val peers = runCatching { repository.bondedPeers() }.getOrDefault(emptyList())
         mutableState.value = mutableState.value.copy(
             pairing = currentPairingState(role).copy(devices = peers.map(BluetoothPeer::toUi)),
         )
+        runCatching { repository.startDiscovery() }
+            .onSuccess { started ->
+                if (!started) pairingError("Android could not start Bluetooth discovery. Try again.")
+            }
+            .onFailure { pairingError("Could not search for nearby phones") }
     }
 
     @SuppressLint("MissingPermission")
     private fun selectDevice(address: String) {
+        if (pairingMode || pendingBondAddress != null) return
         if (!hasBluetoothPermissions()) return pairingError("Nearby-device permission is required")
         val peer = (pairingRepository?.discoveredPeers?.value.orEmpty() +
             runCatching { pairingRepository?.bondedPeers().orEmpty() }.getOrDefault(emptyList()))
@@ -282,63 +345,85 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
         if (peer.bonded) {
             beginPairing(peer)
         } else {
+            runCatching { pairingRepository?.cancelDiscovery() }
             pendingBondAddress = address
-            runCatching { pairingRepository?.requestBond(address) }
-                .onFailure { pairingError("Could not start Android Bluetooth pairing") }
+            clearPairingError()
+            runCatching { pairingRepository?.requestBond(address) == true }
+                .onSuccess { started ->
+                    if (!started) {
+                        pendingBondAddress = null
+                        pairingError("Android could not start Bluetooth pairing. Try again.")
+                    }
+                }
+                .onFailure {
+                    pendingBondAddress = null
+                    pairingError("Could not start Android Bluetooth pairing")
+                }
         }
     }
 
+    @SuppressLint("MissingPermission")
     private fun beginPairing(peer: BluetoothPeer) {
         val role = mutableState.value.role ?: return
         if (adapter == null) return pairingError("Bluetooth is unavailable")
+        if (pairingMode) return
+        pairingMode = true
+        pendingBondAddress = null
+        pairingPeer = peer
+        pairingCode = if (role == AppRole.MASTER) PairingCodeGenerator.create() else null
+        localPairingConfirmed = false
+        remotePairingConfirmed = false
+        runCatching { pairingRepository?.cancelDiscovery() }
+        mutableState.value = mutableState.value.copy(
+            pairing = currentPairingState(role).copy(
+                peerName = peer.name ?: peer.address,
+                pairingCode = null,
+                error = null,
+            ),
+        )
         viewModelScope.launch {
-            stopRuntime()
-            pairingMode = true
-            pairingPeer = peer
-            localPairingConfirmed = false
-            remotePairingConfirmed = false
-            val endpoint = if (role == AppRole.MASTER) {
-                pairingCode = PairingCodeGenerator.create()
-                SecureRfcommClient(adapter, peer.address, externalScope = viewModelScope)
-            } else {
-                pairingCode = null
-                SecureRfcommServer(adapter, peer.address, externalScope = viewModelScope)
-            }
-            activeEndpoint = endpoint
-            val session = ProtocolSession(endpoint, viewModelScope, requestTimeoutMillis = 15_000)
-            activeSession = session
-            session.start()
-            sessionJobs += viewModelScope.launch {
-                endpoint.state.collect { connection ->
-                    if (role == AppRole.MASTER && connection is BluetoothConnectionState.Connected) {
-                        mutableState.value = mutableState.value.copy(
-                            pairing = currentPairingState(role).copy(
-                                peerName = peer.name ?: peer.address,
-                                pairingCode = pairingCode,
-                            ),
-                        )
-                        runCatching { sendPairingPayload(confirmed = localPairingConfirmed) }
+            try {
+                stopRuntime()
+                val endpoint = if (role == AppRole.MASTER) {
+                    SecureRfcommClient(adapter, peer.address, externalScope = viewModelScope)
+                } else {
+                    SecureRfcommServer(adapter, peer.address, externalScope = viewModelScope)
+                }
+                activeEndpoint = endpoint
+                val session = ProtocolSession(endpoint, viewModelScope, requestTimeoutMillis = 15_000)
+                activeSession = session
+                sessionJobs += viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    session.messages.collect { envelope ->
+                        if (envelope.type == MessageTypes.PAIRING) handlePairingMessage(envelope)
                     }
                 }
-            }
-            sessionJobs += viewModelScope.launch {
-                session.messages.collect { envelope ->
-                    if (envelope.type == MessageTypes.PAIRING) handlePairingMessage(envelope)
+                sessionJobs += viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    endpoint.state.collect { connection ->
+                        if (role == AppRole.MASTER && connection is BluetoothConnectionState.Connected) {
+                            mutableState.value = mutableState.value.copy(
+                                pairing = currentPairingState(role).copy(
+                                    peerName = peer.name ?: peer.address,
+                                    pairingCode = pairingCode,
+                                    error = null,
+                                ),
+                            )
+                            runCatching { sendPairingPayload(confirmed = localPairingConfirmed) }
+                        }
+                    }
                 }
+                session.start()
+            } catch (_: Exception) {
+                stopRuntime()
+                resetPairingTransient()
+                pairingError("Could not establish the secure Bluetooth connection")
             }
-            mutableState.value = mutableState.value.copy(
-                pairing = currentPairingState(role).copy(
-                    peerName = peer.name ?: peer.address,
-                    pairingCode = if (role == AppRole.CLIENT) pairingCode else null,
-                ),
-            )
         }
     }
 
     private suspend fun handlePairingMessage(envelope: ProtocolEnvelope) {
         val payload = runCatching {
             ProtocolJson.decodeFromJsonElement<PairingPayload>(envelope.payload)
-        }.getOrNull() ?: return
+        }.getOrNull() ?: return pairingError("The other phone sent invalid pairing data")
         if (pairingCode == null) pairingCode = payload.verificationCode
         if (payload.verificationCode != pairingCode) {
             pairingError("The pairing verification codes do not match")
@@ -350,6 +435,7 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
             pairing = currentPairingState(role).copy(
                 peerName = pairingPeer?.name ?: pairingPeer?.address,
                 pairingCode = pairingCode,
+                error = null,
             ),
         )
         completePairingIfReady()
@@ -357,6 +443,11 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun confirmPairing() {
         localPairingConfirmed = true
+        mutableState.value.pairing?.let { pairing ->
+            mutableState.value = mutableState.value.copy(
+                pairing = pairing.copy(locallyConfirmed = true, error = null),
+            )
+        }
         viewModelScope.launch {
             runCatching { sendPairingPayload(confirmed = true) }
                 .onFailure { pairingError("Waiting for the other phone to connect") }
@@ -385,6 +476,7 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
         preferences.trustDevice(peer.address, peer.name ?: peer.address)
         pairingMode = false
         stopRuntime()
+        resetPairingTransient()
         mutableState.value = mutableState.value.copy(paired = true, pairing = null)
         if (role == AppRole.CLIENT) {
             ClientForegroundService.start(getApplication())
@@ -394,13 +486,13 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun cancelPairing() {
+        resetPairingTransient()
         viewModelScope.launch {
-            pairingMode = false
-            pairingCode = null
-            pairingPeer = null
             stopRuntime()
             mutableState.value.role?.let {
-                mutableState.value = mutableState.value.copy(pairing = currentPairingState(it))
+                mutableState.value = mutableState.value.copy(
+                    pairing = currentPairingState(it).copy(error = null),
+                )
             }
         }
     }
@@ -446,7 +538,11 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
         sessionJobs += viewModelScope.launch {
-            session.failures.collect { error -> showMasterMessage(error.message ?: "Bluetooth protocol error") }
+            session.failures.collect {
+                if (mutableState.value.master.connection == ConnectionUiStatus.DISCONNECTED) {
+                    showMasterMessage("The Bluetooth connection was lost. Reconnect and try again.")
+                }
+            }
         }
     }
 
@@ -466,14 +562,21 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
                 quality = quality,
                 audioEnabled = audioEnabled,
             )
-            runCatching { session.request(commandEnvelope(command)) }
-                .onSuccess { response ->
-                    if (response.type == MessageTypes.ACK) {
-                        val ack = runCatching {
-                            ProtocolJson.decodeFromJsonElement<Acknowledgement>(response.payload)
-                        }.getOrNull()
-                        if (ack?.accepted == false) showMasterMessage(ack.error?.message ?: "Command rejected")
-                    }
+            try {
+                val response = session.request(commandEnvelope(command))
+                if (response.type != MessageTypes.ACK) {
+                    showMasterMessage("The client returned an unexpected response. Try the command again.")
+                    return@launch
+                }
+                val acknowledgement = runCatching {
+                    ProtocolJson.decodeFromJsonElement<Acknowledgement>(response.payload)
+                }.getOrNull()
+                if (acknowledgement == null) {
+                    showMasterMessage("The client response could not be read. Try the command again.")
+                } else if (!acknowledgement.accepted) {
+                    showMasterMessage(commandErrorMessage(type, acknowledgement))
+                } else {
+                    clearMasterMessage()
                     if (type == CommandType.START_CAMERA ||
                         type == CommandType.SET_LENS ||
                         type == CommandType.SET_QUALITY
@@ -482,8 +585,16 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                     requestStatus()
                 }
-                .onFailure { showMasterMessage(it.message ?: "Command failed") }
-            setCommandInFlight(false)
+            } catch (_: Exception) {
+                // The command may have succeeded even if its acknowledgement was lost. The client
+                // pushes authoritative status independently, so avoid a false error while connected.
+                viewModelScope.launch { requestStatus() }
+                if (mutableState.value.master.connection == ConnectionUiStatus.DISCONNECTED) {
+                    showMasterMessage("The client disconnected before confirming the command.")
+                }
+            } finally {
+                setCommandInFlight(false)
+            }
         }
     }
 
@@ -493,7 +604,11 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
         runCatching { session.request(commandEnvelope(command)) }
             .getOrNull()
             ?.takeIf { it.type == MessageTypes.CAPABILITIES }
-            ?.let { ProtocolJson.decodeFromJsonElement<ClientCapabilities>(it.payload) }
+            ?.let {
+                runCatching {
+                    ProtocolJson.decodeFromJsonElement<ClientCapabilities>(it.payload)
+                }.getOrNull()
+            }
             ?.let {
                 latestCapabilities = it
                 applyRemoteStatus(latestRemoteStatus)
@@ -506,7 +621,11 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
         runCatching { session.request(commandEnvelope(command)) }
             .getOrNull()
             ?.takeIf { it.type == MessageTypes.STATUS }
-            ?.let { ProtocolJson.decodeFromJsonElement<ClientStatus>(it.payload) }
+            ?.let {
+                runCatching {
+                    ProtocolJson.decodeFromJsonElement<ClientStatus>(it.payload)
+                }.getOrNull()
+            }
             ?.let(::applyRemoteStatus)
     }
 
@@ -529,13 +648,12 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
                 batteryPercent = status.batteryPercent,
                 freeStorageBytes = status.freeStorageBytes,
                 recordingElapsedSeconds = status.recordingElapsedMs / 1_000,
-                selectedLens = status.lens.displayName,
-                availableLenses = latestCapabilities.lenses.map { it.displayName },
+                selectedLens = latestCapabilities.label(status.lens),
+                availableLenses = latestCapabilities.lenses.map(latestCapabilities::label),
                 selectedQuality = status.quality.displayName,
                 availableQualities = qualities,
                 audioEnabled = status.audioEnabled,
                 photoDuringRecordingSupported = latestCapabilities.photoWhileRecording,
-                message = status.lastError?.message ?: current.message,
             ),
         )
     }
@@ -550,7 +668,7 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
                     PermissionUiState(it, permissions[it] == true)
                 },
                 recordingElapsedSeconds = status.recordingElapsedMs / 1_000,
-                selectedLens = status.lens.displayName,
+                selectedLens = latestLocalCapabilities.label(status.lens),
                 selectedQuality = status.quality.displayName,
                 audioEnabled = status.audioEnabled,
                 lastMediaName = status.lastMediaName,
@@ -560,6 +678,7 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun unpair() {
+        resetPairingTransient()
         viewModelScope.launch {
             if (mutableState.value.role == AppRole.CLIENT) {
                 ClientForegroundService.start(getApplication(), ClientForegroundService.ACTION_STOP_SERVICE)
@@ -588,7 +707,8 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
         discovering = pairingRepository?.isDiscovering?.value == true,
         devices = pairingRepository?.discoveredPeers?.value.orEmpty().map(BluetoothPeer::toUi),
         pairingCode = pairingCode,
-        peerName = pairingPeer?.name,
+        peerName = pairingPeer?.let { it.name ?: it.address },
+        locallyConfirmed = localPairingConfirmed,
         error = mutableState.value.pairing?.error,
     )
 
@@ -599,10 +719,46 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
+    private fun clearPairingError() {
+        mutableState.value.pairing?.let { pairing ->
+            mutableState.value = mutableState.value.copy(pairing = pairing.copy(error = null))
+        }
+    }
+
+    private fun resetPairingTransient() {
+        pairingMode = false
+        pairingPeer = null
+        pairingCode = null
+        localPairingConfirmed = false
+        remotePairingConfirmed = false
+        pendingBondAddress = null
+    }
+
     private fun showMasterMessage(message: String) {
         mutableState.value = mutableState.value.copy(
             master = mutableState.value.master.copy(message = message),
         )
+    }
+
+    private fun clearMasterMessage() {
+        mutableState.value = mutableState.value.copy(
+            master = mutableState.value.master.copy(message = null),
+        )
+    }
+
+    private fun commandErrorMessage(type: CommandType, acknowledgement: Acknowledgement): String {
+        val error = acknowledgement.error
+        if (error?.code == ErrorCode.INVALID_STATE || error?.code == ErrorCode.NOT_ARMED) {
+            return when (type) {
+                CommandType.START_CAMERA -> "Arm the client before starting its camera."
+                CommandType.START_RECORDING -> "Start the client camera before recording."
+                CommandType.SET_LENS,
+                CommandType.SET_QUALITY,
+                -> "Stop recording before changing the camera configuration."
+                else -> error.message
+            }
+        }
+        return error?.message ?: "The client rejected the command"
     }
 
     private fun setCommandInFlight(value: Boolean) {
@@ -661,3 +817,6 @@ private fun ClientState.toUiCapture() = when (this) {
     ClientState.RECORDING -> CaptureUiState.RECORDING
     ClientState.ERROR -> CaptureUiState.ERROR
 }
+
+private fun ClientCapabilities.label(lens: LensOption): String =
+    lensLabels[lens] ?: lens.displayName

@@ -160,7 +160,7 @@ class ProtocolSession(
             if (pending.remove(correlationId)?.complete(envelope) == true) return
         }
 
-        if (envelope.type == MessageTypes.COMMAND || envelope.type == MessageTypes.PAIRING) {
+        if (envelope.type == MessageTypes.COMMAND) {
             val cached = cachedResponses[envelope.id]
             if (cached != null) {
                 send(cached)

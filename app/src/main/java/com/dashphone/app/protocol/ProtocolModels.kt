@@ -113,6 +113,7 @@ enum class ErrorCode {
 data class ClientCapabilities(
     val lenses: List<LensOption> = listOf(LensOption.X1),
     val qualitiesByLens: Map<LensOption, List<RecordingQuality>> = emptyMap(),
+    val lensLabels: Map<LensOption, String> = emptyMap(),
     val audioSupported: Boolean = false,
     val photoWhileRecording: Boolean = false,
 )

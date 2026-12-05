@@ -1,6 +1,7 @@
 package com.dashphone.app
 
 import android.Manifest
+import android.app.Activity
 import android.bluetooth.BluetoothAdapter
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -37,8 +38,9 @@ class MainActivity : ComponentActivity() {
 
     private val discoverableLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
-    ) {
-        viewModel.onAction(DashphoneAction.MakeDiscoverable)
+    ) { result ->
+        // ACTION_REQUEST_DISCOVERABLE returns the approved duration, not RESULT_OK.
+        viewModel.onDiscoverabilityResult(result.resultCode != Activity.RESULT_CANCELED)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -69,7 +71,6 @@ class MainActivity : ComponentActivity() {
                     return
                 }
                 if (action == DashphoneAction.MakeDiscoverable) {
-                    viewModel.onAction(action)
                     discoverableLauncher.launch(
                         Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).putExtra(
                             BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION,
@@ -81,7 +82,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
             is DashphoneAction.RequestPermission -> {
-                permissionLauncher.launch(permissionsFor(action.permission))
+                if (action.permission == PermissionKind.LIVE_PREVIEW) {
+                    startActivity(
+                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
+                            data = Uri.parse("package:$packageName")
+                        },
+                    )
+                } else {
+                    permissionLauncher.launch(permissionsFor(action.permission))
+                }
             }
             DashphoneAction.OpenBatterySettings -> {
                 startActivity(
@@ -100,10 +109,12 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun permissionGranted(kind: PermissionKind): Boolean =
-        permissionsFor(kind).all {
+    private fun permissionGranted(kind: PermissionKind): Boolean = when (kind) {
+        PermissionKind.LIVE_PREVIEW -> Settings.canDrawOverlays(this)
+        else -> permissionsFor(kind).all {
             ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
         }
+    }
 
     private fun permissionsFor(kind: PermissionKind): Array<String> = when (kind) {
         PermissionKind.BLUETOOTH -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -116,6 +127,7 @@ class MainActivity : ComponentActivity() {
             arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
         }
         PermissionKind.CAMERA -> arrayOf(Manifest.permission.CAMERA)
+        PermissionKind.LIVE_PREVIEW -> emptyArray()
         PermissionKind.MICROPHONE -> arrayOf(Manifest.permission.RECORD_AUDIO)
         PermissionKind.NOTIFICATIONS -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             arrayOf(Manifest.permission.POST_NOTIFICATIONS)
