@@ -41,10 +41,12 @@ The phones communicate exclusively through bonded Bluetooth Classic RFCOMM—no 
 - Use CameraX for rear-camera capture:
   - Enumerate supported recording qualities per lens and report them to the master.
   - Query HLG 10-bit qualities per lens and expose HDR only for combinations reported by the device.
-  - Enable CameraX video stabilization when the selected camera reports support, with an automatic non-stabilized fallback if binding fails.
+  - Prefer matching CameraX preview/video stabilization, fall back to video-only stabilization, then to unstabilized capture if the camera HAL rejects both modes.
   - Record at a deterministic 30 fps target and use higher quality-oriented bitrates.
   - Follow physical device orientation so a landscape-mounted client writes correctly oriented video and photo metadata even with rotation lock enabled.
-  - Split long recordings into sequential 10-minute MediaStore files while keeping one logical recording session active.
+  - Split long recordings into sequential one-hour MediaStore files while keeping one logical recording session active.
+  - Request a stabilized 16:9 preview so the client shows the same aspect ratio and stabilized crop as the recorded video.
+  - Enable automatic Low Light Boost on camera implementations that expose it for brighter night driving video.
   - Default to the highest supported quality; allow selection only while not recording.
   - Offer 1× and the detected ultrawide factor when Android exposes either a logical zoom range or a separate ultrawide rear camera.
   - Lock lens and quality controls during recording.

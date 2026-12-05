@@ -18,7 +18,9 @@ Dashphone uses Bluetooth Classic RFCOMM only. It does not need internet access, 
 - Target 30 fps with quality-oriented bitrates (48 Mbps at 4K SDR) and automatically enable video stabilization where the camera reports support.
 - Optionally record HLG 10-bit HDR only on lens/quality combinations advertised by the client camera.
 - Follow the phone's physical orientation, even when display rotation is locked, so a landscape mount produces correctly oriented media.
-- Split long recording sessions into sequential 10-minute files to limit the amount of footage at risk if Android, storage, or power fails.
+- Match the client preview to the stabilized 16:9 recording frame instead of showing the camera's default 4:3 preview stream.
+- Split long recording sessions into sequential one-hour files.
+- Automatically enable CameraX Low Light Boost for brighter night video when the selected camera and Android camera HAL support it.
 - Enable or disable microphone audio from the master.
 - Client battery, free-storage, connection, camera, recording, and error status on the master.
 - Screen-off client operation through an Android foreground service.
@@ -126,13 +128,29 @@ Dashphone opens the same system camera devices and camera HAL used by the phone'
 - Use the **0.6× ultrawide** for the wider scenic field of view when there is plenty of light. Select the highest quality that the client actually reports; fall back to 1080p if 4K is not exposed for that camera ID.
 - Leave **HDR off** for the easiest editing and sharing. Enable HLG 10-bit for bright sky/land contrast only when the editing and delivery workflow is HDR-aware; HDR provides more tonal range, not extra optical detail.
 - Mount the client in landscape, keep it powered, avoid direct sun on the phone, and leave airflow around it. Sustained 4K encoding is thermally demanding on every phone.
-- One press of **Start recording** remains one logical session, but the Gallery receives numbered files such as `part001`, `part002`, and so on. A very short gap can occur while CameraX finalizes one 10-minute segment and opens the next.
+- One press of **Start recording** remains one logical session, but the Gallery receives numbered files such as `part001`, `part002`, and so on. A very short gap can occur while CameraX finalizes an hour-long segment and opens the next.
 
-Dashphone requests 48 Mbps for 4K SDR, 20 Mbps for 1080p, 10 Mbps for 720p, and 4 Mbps for 480p; HDR requests 20% more. These are quality targets, and Android may adjust them to values supported by the hardware encoder. Before every segment Dashphone reserves enough free space for a full segment plus a 250 MiB safety margin.
+Dashphone requests 48 Mbps for 4K SDR, 20 Mbps for 1080p, 10 Mbps for 720p, and 4 Mbps for 480p; HDR requests 20% more. These are quality targets, and Android may adjust them to values supported by the hardware encoder. Before every segment Dashphone reserves enough free space for a full hour plus a 250 MiB safety margin. That is approximately 21.6 GB for 4K SDR, 25.9 GB for 4K HDR, or 9 GB for 1080p.
+
+One-hour files are supported by Android's internal MediaStore volume and the CameraX Media3 muxer, but they deliberately trade recovery granularity for fewer files: an unexpected process, thermal, storage, or power failure can put the currently open hour at risk. Completed earlier hours remain separate and intact.
+
+### Stabilization research and bumpy roads
+
+Dashphone uses the strongest suitable real-time path that Android exposes portably: the selected lens's OIS where present plus CameraX video and preview stabilization. It requests a strict 16:9 preview and recording. Enabling stabilization on both streams asks the Fairphone camera HAL for Android's WYSIWYG stabilization mode, so the preview uses the same stabilized crop as the recording. If that combined mode is unavailable, Dashphone retries with video-only stabilization and labels the preview accordingly; if that also fails, it records without falsely claiming stabilization is active.
+
+[Android guarantees CameraX video stabilization](https://developer.android.com/reference/androidx/camera/video/VideoCapabilities) only through 1920×1080 at 30 fps. Dashphone still requests it at 4K because some camera HALs support that combination, but **select 1080p for dependable stabilization on bumpy roads**. The master makes this limitation explicit when 4K is selected.
+
+The open-source alternatives are better suited to offline processing than continuous capture:
+
+- Google's [Jetpack Camera App](https://github.com/google/jetpack-camera-app) reference confirms the same CameraX preview/video stabilization mode used here. Its stronger video-only mode may not match the live preview and can crop more heavily.
+- [Gyroflow](https://github.com/gyroflow/gyroflow) is the strongest researched option for gyro-assisted smoothing and rolling-shutter correction, but it needs accurately synchronized IMU data and lens calibration, is GPL-licensed, and produces a new rendered file. It is not safe to insert into the live one-hour encoding path.
+- [vid.stab](https://github.com/georgmartius/vid.stab) and [OpenCV's `videostab`](https://docs.opencv.org/4.x/d5/d50/group__videostab.html) estimate motion from image features. They require expensive frame analysis and another encode; `vid.stab` normally uses two passes. They remain useful desktop options for rescuing individual clips.
+
+For severe high-frequency road vibration, a vibration-damped physical mount still matters: electronic stabilization has limited crop margin and cannot completely remove rolling-shutter “jello” created before software receives the frame.
 
 ### Stock processing and open-source camera research
 
-CameraX does not bypass the phone's normal camera hardware pipeline. Auto-exposure/focus/white-balance, demosaicing, color processing, noise reduction, sharpening, lens correction, stabilization, and hardware encoding are provided by the Fairphone camera HAL/ISP where exposed. Dashphone now requests maximum-quality JPEG capture, high-bitrate 30 fps video, stabilization, and optional HLG. The Fairphone stock camera may still apply private app-specific tuning or modes that Android does not expose to third-party apps, so identical output cannot be promised.
+CameraX does not bypass the phone's normal camera hardware pipeline. Auto-exposure/focus/white-balance, demosaicing, color processing, noise reduction, sharpening, lens correction, stabilization, and hardware encoding are provided by the Fairphone camera HAL/ISP where exposed. Dashphone now requests maximum-quality JPEG capture, high-bitrate 30 fps video, stabilization, automatic Low Light Boost, and optional HLG. Low Light Boost automatically activates only in dark scenes on supported Android 15+ camera implementations; unsupported cameras continue to use their normal OEM auto-exposure. The Fairphone stock camera may still apply private app-specific tuning or modes that Android does not expose to third-party apps, so identical output cannot be promised.
 
 An external app was deliberately not added:
 

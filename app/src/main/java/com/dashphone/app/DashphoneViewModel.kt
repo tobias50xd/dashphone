@@ -649,6 +649,8 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
             .sortedByDescending { it.order }
             .map { it.displayName }
         val hdrAvailable = status.quality in latestCapabilities.hdrQualitiesByLens[status.lens].orEmpty()
+        val cameraActive = status.state == ClientState.CAMERA_ACTIVE ||
+            status.state == ClientState.RECORDING
         mutableState.value = mutableState.value.copy(
             master = current.copy(
                 clientState = status.state.toUiCapture(),
@@ -662,8 +664,12 @@ class DashphoneViewModel(application: Application) : AndroidViewModel(applicatio
                 audioEnabled = status.audioEnabled,
                 hdrEnabled = status.hdrEnabled,
                 hdrAvailable = hdrAvailable,
-                stabilizationEnabled = status.videoStabilizationEnabled ||
-                    latestCapabilities.stabilizationByLens[status.lens] == true,
+                stabilizationEnabled = if (cameraActive) {
+                    status.videoStabilizationEnabled
+                } else {
+                    latestCapabilities.stabilizationByLens[status.lens] == true
+                },
+                lowLightBoostEnabled = status.lowLightBoostEnabled,
                 photoDuringRecordingSupported = latestCapabilities.photoWhileRecording,
             ),
         )

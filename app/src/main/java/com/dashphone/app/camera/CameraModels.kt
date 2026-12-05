@@ -42,6 +42,8 @@ data class CameraRuntimeState(
     val recordingStartedAtMillis: Long? = null,
     val photoWhileRecordingAvailable: Boolean = false,
     val videoStabilizationEnabled: Boolean = false,
+    val previewStabilizationEnabled: Boolean = false,
+    val lowLightBoostEnabled: Boolean = false,
     val lastSavedUri: Uri? = null,
     val lastSavedName: String? = null,
     val error: String? = null,

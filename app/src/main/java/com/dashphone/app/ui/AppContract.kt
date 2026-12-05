@@ -61,6 +61,7 @@ data class MasterUiState(
     val hdrEnabled: Boolean = false,
     val hdrAvailable: Boolean = false,
     val stabilizationEnabled: Boolean = false,
+    val lowLightBoostEnabled: Boolean = false,
     val photoDuringRecordingSupported: Boolean = false,
     val commandInFlight: Boolean = false,
     val message: String? = null,

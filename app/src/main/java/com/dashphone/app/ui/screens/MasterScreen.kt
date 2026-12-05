@@ -215,14 +215,23 @@ fun MasterScreen(
                     )
                 }
                 Text(
-                    if (state.stabilizationEnabled) {
-                        "Video stabilization is enabled automatically. Recordings are split into safe 10-minute files."
+                    if (state.stabilizationEnabled && state.selectedQuality == "4K") {
+                        "Video stabilization is requested at 4K, but Android only guarantees it through 1080p at 30 fps. Select 1080p for dependable stabilization. Recordings are split into one-hour files."
+                    } else if (state.stabilizationEnabled) {
+                        "Video stabilization is enabled automatically. Recordings are split into one-hour files."
                     } else {
-                        "This camera does not report video stabilization. Recordings are split into safe 10-minute files."
+                        "This camera does not report video stabilization. Recordings are split into one-hour files."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (state.lowLightBoostEnabled) {
+                    Text(
+                        "Automatic low-light boost is available and will activate in dark scenes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
 
             OutlinedButton(

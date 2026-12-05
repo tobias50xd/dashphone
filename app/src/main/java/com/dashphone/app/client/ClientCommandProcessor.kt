@@ -216,6 +216,8 @@ class ClientCommandProcessor(
             audioEnabled = configuration.audioEnabled,
             hdrEnabled = configuration.hdrEnabled,
             videoStabilizationEnabled = cameraState.videoStabilizationEnabled,
+            previewStabilizationEnabled = cameraState.previewStabilizationEnabled,
+            lowLightBoostEnabled = cameraState.lowLightBoostEnabled,
             recordingElapsedMs = elapsed,
             batteryPercent = deviceStatus.batteryPercent(),
             freeStorageBytes = deviceStatus.freeStorageBytes(),

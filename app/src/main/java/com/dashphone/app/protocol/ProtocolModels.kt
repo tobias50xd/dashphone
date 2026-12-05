@@ -132,6 +132,8 @@ data class ClientStatus(
     val audioEnabled: Boolean = false,
     val hdrEnabled: Boolean = false,
     val videoStabilizationEnabled: Boolean = false,
+    val previewStabilizationEnabled: Boolean = false,
+    val lowLightBoostEnabled: Boolean = false,
     val recordingElapsedMs: Long = 0,
     val batteryPercent: Int? = null,
     val freeStorageBytes: Long? = null,

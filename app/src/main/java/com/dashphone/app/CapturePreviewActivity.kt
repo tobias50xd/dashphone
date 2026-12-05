@@ -70,8 +70,8 @@ class CapturePreviewActivity : ComponentActivity() {
                         factory = { context ->
                             PreviewView(context).apply {
                                 implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                                // Do not center-crop an ultrawide landscape stream to fill a
-                                // portrait screen: that makes 0.5×/0.6× look misleadingly like 1×.
+                                // Show the complete 16:9 preview without center-cropping it to
+                                // fill a portrait display.
                                 scaleType = PreviewView.ScaleType.FIT_CENTER
                             }
                         },
@@ -101,7 +101,17 @@ class CapturePreviewActivity : ComponentActivity() {
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
-                            "Uncropped live view",
+                            buildString {
+                                if (status.previewStabilizationEnabled) {
+                                    append("Live view matches the stabilized 16:9 recording")
+                                } else {
+                                    append("Live 16:9 framing preview")
+                                    if (status.videoStabilizationEnabled) {
+                                        append(" • Video-only stabilization")
+                                    }
+                                }
+                                if (status.lowLightBoostEnabled) append(" • Auto night boost ready")
+                            },
                             color = Color.White.copy(alpha = 0.8f),
                             style = MaterialTheme.typography.bodySmall,
                         )

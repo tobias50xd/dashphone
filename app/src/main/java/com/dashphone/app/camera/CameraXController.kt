@@ -11,6 +11,7 @@ import android.view.OrientationEventListener
 import android.view.Surface
 import androidx.camera.camera2.interop.cameraCharacteristics
 import androidx.camera.camera2.interop.cameraId
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
@@ -18,6 +19,8 @@ import androidx.camera.core.DynamicRange
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.MediaStoreOutputOptions
 import androidx.camera.video.Quality
@@ -423,18 +426,12 @@ class CameraXController(
         configuration: CaptureConfiguration,
     ) {
         cameraProvider.unbindAll()
-        val requestedStabilization = target.stabilizationSupported
-        val bound = try {
-            bindUseCases(cameraProvider, target, configuration, requestedStabilization)
-        } catch (error: IllegalArgumentException) {
-            if (!requestedStabilization) throw error
-            cameraProvider.unbindAll()
-            bindUseCases(cameraProvider, target, configuration, enableStabilization = false)
-        }
+        val bound = bindUseCasesWithStabilizationFallback(cameraProvider, target, configuration)
 
         withTimeout(ZOOM_APPLY_TIMEOUT_MILLIS) {
             applyZoom(bound.camera, target.zoomRatio)
         }
+        val lowLightBoostEnabled = enableLowLightBoostIfSupported(bound.camera)
         provider = cameraProvider
         boundCamera = bound.camera
         videoCapture = bound.videoCapture
@@ -446,15 +443,42 @@ class CameraXController(
             cameraActive = true,
             configuration = configuration,
             photoWhileRecordingAvailable = bound.imageCapture != null,
-            videoStabilizationEnabled = bound.stabilizationEnabled,
+            videoStabilizationEnabled = bound.stabilizationMode != StabilizationMode.OFF,
+            previewStabilizationEnabled =
+                bound.stabilizationMode == StabilizationMode.PREVIEW_AND_VIDEO,
+            lowLightBoostEnabled = lowLightBoostEnabled,
         )
+    }
+
+    private fun bindUseCasesWithStabilizationFallback(
+        cameraProvider: ProcessCameraProvider,
+        target: CameraTarget,
+        configuration: CaptureConfiguration,
+    ): BoundUseCases {
+        val modes = buildList {
+            if (target.stabilizationSupported && target.previewStabilizationSupported) {
+                add(StabilizationMode.PREVIEW_AND_VIDEO)
+            }
+            if (target.stabilizationSupported) add(StabilizationMode.VIDEO_ONLY)
+            add(StabilizationMode.OFF)
+        }
+        var lastFailure: IllegalArgumentException? = null
+        for (mode in modes) {
+            try {
+                return bindUseCases(cameraProvider, target, configuration, mode)
+            } catch (error: IllegalArgumentException) {
+                lastFailure = error
+                cameraProvider.unbindAll()
+            }
+        }
+        throw checkNotNull(lastFailure)
     }
 
     private fun bindUseCases(
         cameraProvider: ProcessCameraProvider,
         target: CameraTarget,
         configuration: CaptureConfiguration,
-        enableStabilization: Boolean,
+        stabilizationMode: StabilizationMode,
     ): BoundUseCases {
         val quality = QUALITY_ORDER.first { it.first == configuration.quality }.second
         val dynamicRange = if (configuration.hdrEnabled) {
@@ -464,22 +488,27 @@ class CameraXController(
         }
         val recorder = Recorder.Builder()
             .setQualitySelector(QualitySelector.from(quality))
+            .setAspectRatio(AspectRatio.RATIO_16_9)
             .setTargetVideoEncodingBitRate(configuration.quality.targetBitrate(configuration.hdrEnabled))
             .build()
         val newVideoCapture = VideoCapture.Builder(recorder)
             .setDynamicRange(dynamicRange)
             .setTargetFrameRate(TARGET_FRAME_RATE)
             .setTargetRotation(targetRotation)
-            .setVideoStabilizationEnabled(enableStabilization)
+            .setVideoStabilizationEnabled(stabilizationMode != StabilizationMode.OFF)
             .build()
         val newImageCapture = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
             .setTargetRotation(targetRotation)
             .build()
-        val newPreview = Preview.Builder()
+        val previewBuilder = Preview.Builder()
             .setDynamicRange(dynamicRange)
+            .setResolutionSelector(VIDEO_RESOLUTION_SELECTOR)
             .setTargetRotation(targetRotation)
-            .build()
+        if (stabilizationMode == StabilizationMode.PREVIEW_AND_VIDEO) {
+            previewBuilder.setPreviewStabilizationEnabled(true)
+        }
+        val newPreview = previewBuilder.build()
 
         val camera = try {
             cameraProvider.bindToLifecycle(
@@ -503,7 +532,7 @@ class CameraXController(
                 videoCapture = newVideoCapture,
                 imageCapture = null,
                 preview = newPreview,
-                stabilizationEnabled = enableStabilization,
+                stabilizationMode = stabilizationMode,
             )
         }
         return BoundUseCases(
@@ -511,7 +540,7 @@ class CameraXController(
             videoCapture = newVideoCapture,
             imageCapture = newImageCapture,
             preview = newPreview,
-            stabilizationEnabled = enableStabilization,
+            stabilizationMode = stabilizationMode,
         )
     }
 
@@ -537,6 +566,25 @@ class CameraXController(
             )
             continuation.invokeOnCancellation { future.cancel(true) }
         }
+    }
+
+    private suspend fun enableLowLightBoostIfSupported(camera: Camera): Boolean {
+        if (!camera.cameraInfo.isLowLightBoostSupported) return false
+        return withTimeoutOrNull(LOW_LIGHT_BOOST_TIMEOUT_MILLIS) {
+            val future = camera.cameraControl.enableLowLightBoostAsync(true)
+            suspendCancellableCoroutine { continuation ->
+                future.addListener(
+                    {
+                        if (!continuation.isActive) return@addListener
+                        runCatching { future.get() }
+                            .onSuccess { continuation.resume(true) }
+                            .onFailure { continuation.resume(false) }
+                    },
+                    mainExecutor,
+                )
+                continuation.invokeOnCancellation { future.cancel(true) }
+            }
+        } ?: false
     }
 
     private fun clearBoundCamera(error: String) {
@@ -568,6 +616,7 @@ class CameraXController(
             qualities = supportedQualities(mainInfo, DynamicRange.SDR),
             hdrQualities = supportedQualities(mainInfo, DynamicRange.HLG_10_BIT),
             stabilizationSupported = stabilizationSupported(mainInfo),
+            previewStabilizationSupported = previewStabilizationSupported(mainInfo),
         )
 
         // Some phones expose their ultrawide inside the main logical camera's zoom range.
@@ -582,6 +631,7 @@ class CameraXController(
                     qualities = mainTarget.qualities,
                     hdrQualities = mainTarget.hdrQualities,
                     stabilizationSupported = mainTarget.stabilizationSupported,
+                    previewStabilizationSupported = mainTarget.previewStabilizationSupported,
                 )
             }
 
@@ -624,6 +674,7 @@ class CameraXController(
                     qualities = qualities,
                     hdrQualities = supportedQualities(info, DynamicRange.HLG_10_BIT),
                     stabilizationSupported = stabilizationSupported(info),
+                    previewStabilizationSupported = previewStabilizationSupported(info),
                 )
             }
             .minByOrNull { it.first }
@@ -662,6 +713,10 @@ class CameraXController(
 
     private fun stabilizationSupported(info: CameraInfo): Boolean = runCatching {
         Recorder.getVideoCapabilities(info).isStabilizationSupported
+    }.getOrDefault(false)
+
+    private fun previewStabilizationSupported(info: CameraInfo): Boolean = runCatching {
+        Preview.getPreviewCapabilities(info).isStabilizationSupported
     }.getOrDefault(false)
 
     private fun optics(info: CameraInfo): CameraOptics? {
@@ -724,11 +779,20 @@ class CameraXController(
     private companion object {
         const val ULTRAWIDE_THRESHOLD = 0.9f
         const val ZOOM_APPLY_TIMEOUT_MILLIS = 5_000L
+        const val LOW_LIGHT_BOOST_TIMEOUT_MILLIS = 5_000L
         const val MIN_FREE_BYTES = 250L * 1024L * 1024L
-        const val RECORDING_FINALIZE_TIMEOUT_MILLIS = 15_000L
-        const val RECORDING_SEGMENT_MILLIS = 10L * 60L * 1_000L
+        const val RECORDING_FINALIZE_TIMEOUT_MILLIS = 120_000L
+        const val RECORDING_SEGMENT_MILLIS = 60L * 60L * 1_000L
         val FILE_TIMESTAMP = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US)
         val TARGET_FRAME_RATE = Range(30, 30)
+        val VIDEO_RESOLUTION_SELECTOR = ResolutionSelector.Builder()
+            .setAspectRatioStrategy(
+                AspectRatioStrategy(
+                    AspectRatio.RATIO_16_9,
+                    AspectRatioStrategy.FALLBACK_RULE_NONE,
+                ),
+            )
+            .build()
         val QUALITY_ORDER = listOf(
             CaptureQuality.UHD to Quality.UHD,
             CaptureQuality.FHD to Quality.FHD,
@@ -745,6 +809,7 @@ class CameraXController(
         val qualities: List<CaptureQuality>,
         val hdrQualities: List<CaptureQuality>,
         val stabilizationSupported: Boolean,
+        val previewStabilizationSupported: Boolean,
     )
 
     private data class BoundUseCases(
@@ -752,8 +817,10 @@ class CameraXController(
         val videoCapture: VideoCapture<Recorder>,
         val imageCapture: ImageCapture?,
         val preview: Preview?,
-        val stabilizationEnabled: Boolean,
+        val stabilizationMode: StabilizationMode,
     )
+
+    private enum class StabilizationMode { PREVIEW_AND_VIDEO, VIDEO_ONLY, OFF }
 
     private enum class SegmentStopReason { NONE, USER, ROLLOVER }
 
