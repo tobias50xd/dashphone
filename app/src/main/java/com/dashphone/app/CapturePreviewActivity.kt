@@ -62,13 +62,17 @@ class CapturePreviewActivity : ComponentActivity() {
         setContent {
             val cameraPreview by ClientCameraPreviewBridge.preview.collectAsStateWithLifecycle()
             val status by ClientServiceBridge.status.collectAsStateWithLifecycle()
+            val capabilities by ClientServiceBridge.capabilities.collectAsStateWithLifecycle()
+            val lensLabel = capabilities?.lensLabels?.get(status.lens) ?: status.lens.displayName
             DashphoneTheme(darkTheme = true, dynamicColor = false) {
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
                     AndroidView(
                         factory = { context ->
                             PreviewView(context).apply {
                                 implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                                scaleType = PreviewView.ScaleType.FILL_CENTER
+                                // Do not center-crop an ultrawide landscape stream to fill a
+                                // portrait screen: that makes 0.5×/0.6× look misleadingly like 1×.
+                                scaleType = PreviewView.ScaleType.FIT_CENTER
                             }
                         },
                         update = { view ->
@@ -89,12 +93,17 @@ class CapturePreviewActivity : ComponentActivity() {
                     ) {
                         Text(
                             if (status.state == ClientState.RECORDING) {
-                                "● Recording — live client view"
+                                "● Recording — $lensLabel"
                             } else {
-                                "Photo captured — live client view"
+                                "Photo captured — $lensLabel"
                             },
                             color = Color.White,
                             style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            "Uncropped live view",
+                            color = Color.White.copy(alpha = 0.8f),
+                            style = MaterialTheme.typography.bodySmall,
                         )
                         if (status.state == ClientState.RECORDING) {
                             Button(

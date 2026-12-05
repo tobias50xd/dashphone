@@ -110,7 +110,7 @@ On the Master:
 
 Lens and quality controls are locked during recording. Dashphone calculates the ultrawide label from the system camera metadata, so phones such as Fairphone Gen 6 can show 0.6× while other devices show 0.5×. If the Photo button is disabled during recording, that camera cannot bind CameraX video and still-image capture together at the selected configuration.
 
-Starting a recording opens the live feed on the client and keeps its display awake until recording stops. A photo taken outside recording shows the live feed for at least 10 seconds. The preview has a local **Stop recording** button; the recording itself remains owned by the foreground service and is not interrupted by activity recreation.
+Starting a recording opens the live feed on the client and keeps its display awake until recording stops. A photo taken outside recording shows the live feed for at least 10 seconds. The preview is fitted without center-cropping, so an ultrawide stream may be letterboxed on a portrait display but retains the recorded field of view. It also shows the active lens label and has a local **Stop recording** button; the recording itself remains owned by the foreground service and is not interrupted by activity recreation.
 
 Android treats a foreground service as background when deciding whether it may open an activity. Dashphone therefore asks the client user for Android's **Display over other apps** approval, labeled **Show capture preview** in the app. It uses that approval only to bring this visible full-screen capture preview forward over the lock screen; Dashphone does not create an invisible overlay.
 
