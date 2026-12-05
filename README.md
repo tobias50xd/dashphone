@@ -68,11 +68,13 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Create and protect a release signing configuration before distributing a release build. The repository does not contain release signing keys.
 
-### GitHub Actions artifact
+### GitHub Actions artifacts and releases
 
-Every push to `main` or `master`, every pull request, and every manual workflow run executes the tests and lint checks, builds the app, and uploads a `dashphone-debug-<commit>` artifact. Download it from the workflow run's **Artifacts** section and install `dashphone-debug.apk` on both phones.
+Every push to `main` or `master`, every pull request, and every manual workflow run executes the tests and release lint checks, builds a release APK, and uploads a `dashphone-<commit>` artifact. Download it from the workflow run's **Artifacts** section and install `dashphone.apk` on both phones.
 
-Android refuses to install a literally unsigned APK. The workflow therefore produces the standard Gradle **debug** APK, which Android automatically signs with the runner's disposable debug certificate. It uses no repository signing key, no signing secret, and is intended only for sideloading and testing—not Play Store distribution or upgrades that must retain a permanent signing identity. The artifact also includes a SHA-256 checksum file.
+Pushing a version tag such as `v0.1.0` additionally creates a GitHub Release named **Dashphone 0.1.0** with `dashphone.apk` and its SHA-256 checksum attached.
+
+Android refuses to install a literally unsigned APK. The workflow therefore signs each release build with a disposable certificate generated inside that CI job. It uses no repository signing key or signing secret. Because every run receives a different certificate, uninstall a previous CI build before installing an APK from another run. A permanent protected signing key is required if future builds must install as in-place upgrades or be distributed through an app store.
 
 ## Pair the phones
 

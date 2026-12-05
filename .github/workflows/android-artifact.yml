@@ -6,10 +6,12 @@ on:
     branches:
       - main
       - master
+    tags:
+      - "v*"
   pull_request:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: dashphone-apk-${{ github.ref }}
@@ -41,20 +43,58 @@ jobs:
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Test, lint, and build
-        run: ./gradlew --no-daemon testDebugUnitTest lintDebug assembleDebug
+      - name: Test, lint, and build release APK
+        run: ./gradlew --no-daemon testDebugUnitTest lintRelease assembleRelease
 
-      - name: Prepare sideload artifact
+      - name: Sign release APK with disposable CI certificate
         run: |
+          KEYSTORE_PASSWORD="$(openssl rand -hex 24)"
+          KEYSTORE="$RUNNER_TEMP/dashphone-ci.jks"
+          keytool -genkeypair -noprompt \
+            -keystore "$KEYSTORE" \
+            -storepass "$KEYSTORE_PASSWORD" \
+            -keypass "$KEYSTORE_PASSWORD" \
+            -alias dashphone \
+            -keyalg RSA \
+            -keysize 3072 \
+            -validity 1 \
+            -dname "CN=Dashphone CI,O=Dashphone"
+
+          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -n "$APKSIGNER"
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/dashphone-debug.apk
-          sha256sum dist/dashphone-debug.apk > dist/dashphone-debug.apk.sha256
+          "$APKSIGNER" sign \
+            --ks "$KEYSTORE" \
+            --ks-key-alias dashphone \
+            --ks-pass "pass:$KEYSTORE_PASSWORD" \
+            --key-pass "pass:$KEYSTORE_PASSWORD" \
+            --out dist/dashphone.apk \
+            app/build/outputs/apk/release/app-release-unsigned.apk
+          "$APKSIGNER" verify --verbose --print-certs dist/dashphone.apk
+          sha256sum dist/dashphone.apk > dist/dashphone.apk.sha256
 
       - name: Upload Dashphone APK
         uses: actions/upload-artifact@v6
         with:
-          name: dashphone-debug-${{ github.sha }}
+          name: dashphone-${{ github.sha }}
           path: dist/
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/dashphone.apk dist/dashphone.apk.sha256 --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              dist/dashphone.apk \
+              dist/dashphone.apk.sha256 \
+              --verify-tag \
+              --generate-notes \
+              --title "Dashphone ${GITHUB_REF_NAME#v}"
+          fi
